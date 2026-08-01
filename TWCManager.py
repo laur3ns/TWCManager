@@ -111,7 +111,6 @@ import re
 import subprocess
 import queue
 import random
-import requests
 import math
 import struct
 import sys
@@ -152,10 +151,7 @@ rs485Adapter = '/dev/serial/by-id/usb-FTDI_USB-RS485_Cable_FT2URZ1S-if00-port0'
 # 100 amp breaker * 0.8 = 80 here.
 # IF YOU'RE NOT SURE WHAT TO PUT HERE, ASK THE ELECTRICIAN WHO INSTALLED YOUR
 # CHARGER.
-wiringMaxAmpsAllTWCs = 25
-
-# Always offer 5 Amps lower than available to keep headroom for other devices
-safetyMarginAmps = 5
+wiringMaxAmpsAllTWCs = 24
 
 # If all your chargers share a single circuit breaker, set wiringMaxAmpsPerTWC
 # to the same value as wiringMaxAmpsAllTWCs.
@@ -278,12 +274,6 @@ fakeTWCID = bytearray(b'\x78\x87')
 # These shouldn't need to be changed.
 masterSign = bytearray(b'\x88')
 slaveSign = bytearray(b'\x88')
-
-
-# Home Assistant API endpoint and token + Entity to query
-API_URL = "http://192.168.0.145:8123"
-API_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJlYWQwY2I5MGYxZjc0ZTVkYWVjOTBiNGRkY2ZjMTQ5MiIsImlhdCI6MTczNTUwOTIzNywiZXhwIjoyMDUwODY5MjM3fQ.Wpp1eiMQv6jntyx9w68Kzmucbj9iGNYUbJ_p74Rd_14"
-ENTITY = "sensor.max_current_all_phases"
 
 #
 # End configuration parameters
@@ -1289,72 +1279,9 @@ def background_tasks_thread():
         # in the queue are done.
         backgroundTasksQueue.task_done()
 
-import requests
-import time
-
-def get_current_max_phase_load(base_url, token, entity, default_value, max_retries=3, retry_delay=2):
-    """
-    Queries the state of the specified entity from Home Assistant's API
-    and returns the numeric value of the state. If the entity state is invalid 
-    or an error occurs, retries up to max_retries before logging the error 
-    and returning the default value.
-
-    :param base_url: Base URL of the Home Assistant API (e.g., "http://your-home-assistant-url:8123")
-    :param token: Long-lived access token for Home Assistant
-    :param entity: Entity ID to query (e.g., "sensor.some_entity")
-    :param default_value: Default numeric value to return if no valid value is found
-    :param max_retries: Maximum number of retry attempts (default: 3)
-    :param retry_delay: Delay in seconds between retries (default: 2 seconds)
-    :return: Numeric value from the entity's state or the provided default_value
-    """
-
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
-    }
-
-    current_max_phase_load = default_value  # Initialize with the default value
-
-    for attempt in range(1, max_retries + 1):
-        try:
-            response = requests.get(f"{base_url}/api/states/{entity}", headers=headers)
-            response.raise_for_status()  # Raise an exception for HTTP error codes
-
-            entity_data = response.json()
-            state_str = entity_data.get("state")
-
-            if state_str is not None:
-                # Attempt to convert the state to a float
-                current_max_phase_load = float(state_str)
-                return current_max_phase_load  # Successful retrieval
-            else:
-                print(f"Warning: Entity '{entity}' has no state. Using default value.")
-                return default_value
-
-        except ValueError:
-            # Handle state conversion errors
-            print(f"Error: Non-numeric state for entity '{entity}'. Using default value.")
-            return default_value
-        except requests.exceptions.RequestException as e:
-            # Log network or HTTP errors
-            print(f"Attempt {attempt}/{max_retries}: Error querying entity '{entity}': {e}")
-
-            if attempt < max_retries:
-                print(f"Retrying in {retry_delay} seconds...")
-                time.sleep(retry_delay)
-            else:
-                print(f"All {max_retries} attempts failed. Returning default value.")
-                return default_value
-        except Exception as e:
-            # Log unexpected errors
-            print(f"Unexpected error for entity '{entity}': {e}")
-            return default_value
-
-    return current_max_phase_load
-
 def check_green_energy():
     global debugLevel, wiringMaxAmpsAllTWCs, maxAmpsToDivideAmongSlaves, greenEnergyAmpsOffset, \
-           minAmpsPerTWC, backgroundTasksLock, dsmrState, safetyMarginAmps
+           minAmpsPerTWC, backgroundTasksLock, dsmrState
 
     # I check solar panel generation using an API exposed by The
     # Energy Detective (TED). It's a piece of hardware available
@@ -1380,23 +1307,33 @@ def check_green_energy():
     # Nicer82: Adjusted this to work with an energy monitor. The available power = the last measured volume on the mains point (Usage - Supply).
     newMaxAmpsToDivideAmongSlaves = 0.0
 
-    # Query HomeAssistant to get Tibber Pulse Current readings for all Phases and get Max
-    # This will be used to calculate the available power for charging.
-    current_max = get_current_max_phase_load(API_URL, API_TOKEN, ENTITY, wiringMaxAmpsAllTWCs)
+    attempts = 3
+    state = False
+    while attempts:
+        try:
+            with open(dsmrState, 'r') as infile:
+                state = json.load(infile)
+            break
+        except:
+            time.sleep(0.5)
+            attempts -= 1
 
-    if current_max is None:
-        print(f"{time_now()}: ERROR: No valid numeric maximum phase load obtained.")
 
-    # Check if the current_max is higher than the fuse rating
+    if (not state):
+        print ("Error reading {} file".format(dsmrState))
+        return
+
+    # Check max current versus fuse rating
+    current_max = state['state']['current_max']
     if current_max > wiringMaxAmpsAllTWCs:
         print ("ERROR: Current: {}A > wiringMaxAmpsAllTWCs: {}A".format(current_max, wiringMaxAmpsAllTWCs))
 
     current_amps_actual_all_twcs = total_amps_actual_all_twcs()
 
-    newMaxAmpsToDivideAmongSlaves = min(wiringMaxAmpsAllTWCs, wiringMaxAmpsAllTWCs - current_max + current_amps_actual_all_twcs) - safetyMarginAmps
+    newMaxAmpsToDivideAmongSlaves = min(wiringMaxAmpsAllTWCs, wiringMaxAmpsAllTWCs - current_max + current_amps_actual_all_twcs)
 
     if(debugLevel >= 1):
-        print(time_now() + ": Setting newMaxAmpsToDivideAmongSlaves ({}) = wiringMaxAmpsAllTWCs ({}) - current_max ({}) + current_amps_actual_all_twcs ({}) - safetyMarginAmps ({})".format(newMaxAmpsToDivideAmongSlaves, wiringMaxAmpsAllTWCs, current_max, current_amps_actual_all_twcs, safetyMarginAmps ))
+        print(time_now() + ": Setting newMaxAmpsToDivideAmongSlaves ({}) = wiringMaxAmpsAllTWCs ({}) - current_max ({}) + current_amps_actual_all_twcs ({})".format(newMaxAmpsToDivideAmongSlaves, wiringMaxAmpsAllTWCs, current_max, current_amps_actual_all_twcs))
 
 #    except Exception as e:
 #        print(time_now() + " ERROR: Can't fetch data from energy monitor database {} on {}:{}".format(emDatabase,emHost,emPort))
