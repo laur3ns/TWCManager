@@ -1,0 +1,13 @@
+# Checks GitHub for a new TWCManager commit every minute.
+# Installed and enabled by update-twc.sh. Stop with:
+#   sudo systemctl disable --now twc-update.timer
+[Unit]
+Description=Check GitHub for TWCManager updates every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

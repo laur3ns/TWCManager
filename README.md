@@ -10,3 +10,4 @@ See **TWCManager Installation.pdf** for how to install and use.
 - TWCManager runs as the systemd service `twcmanager` (user `pi`) and restarts automatically.
 - `twcmanagerctl {start|stop|restart|status|log}` controls the service. `log` follows the journal.
 - `update-twc.sh` pulls from GitHub, installs the app, the web interface (`/var/www/html`) and the service, and restarts it. One run is enough.
+- Auto-update: `twc-update.timer` checks GitHub every minute and runs `update-twc.sh --auto` when there is a new commit. If TWCManager does not run after an update, the previous version is deployed again. Log: `journalctl -u twc-update`. Stop: `sudo systemctl disable --now twc-update.timer`.
