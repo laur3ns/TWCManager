@@ -126,13 +126,6 @@ main {
 
 .empty { grid-column: 1 / -1; color: var(--muted); text-align: center; }
 
-/* Limits */
-.limits { grid-column: 1 / -1; }
-.limits h2 { margin-bottom: 12px; }
-.limits dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 0; }
-.limits dt { font-size: 12px; color: var(--muted); }
-.limits dd { margin: 2px 0 0; font-weight: 600; }
-
 footer { text-align: center; font-size: 12px; color: var(--muted); padding: 8px 0 24px; }
 footer a { color: var(--muted); }
 

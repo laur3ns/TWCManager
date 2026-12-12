@@ -258,6 +258,11 @@ minBudgetAmps = 0
 # three phases) is used. Always limited by the available budget.
 idleOfferAmps = 16
 
+# Laur3ns: steps for the offer to an idle TWC, and the delay before an idle
+# TWC gets a higher step. This keeps the pilot signal stable for parked cars.
+idleOfferSteps = [6, 10, 16]
+idleIncreaseDelaySeconds = 300
+
 # Laur3ns: the Tesla car API (owner-api password login) no longer works and is
 # not used. When False, TWCManager never contacts the Tesla API.
 carApiEnabled = False
@@ -1599,6 +1604,7 @@ class TWCSlave:
     reportedAmpsMax = 0
     reportedAmpsActual = 0
     reportedState = 0
+    timeIdleIncreaseSeen = 0
 
     # reportedAmpsActual frequently changes by small amounts, like 5.14A may
     # frequently change to 5.23A and back.
@@ -2130,6 +2136,30 @@ class TWCSlave:
         idleCap = max(idleOfferAmps, self.minAmpsTWCSupports)
         if(self.reportedAmpsActual < 1.0 and desiredAmpsOffered > idleCap):
             desiredAmpsOffered = idleCap
+
+        # Laur3ns: keep the offer to an idle TWC stable. Each change makes the
+        # TWC change the pilot signal, which can wake a car and make it start
+        # a short charge. So an idle TWC gets only fixed steps (idleOfferSteps,
+        # rounded down). A lower step is applied at once (safety). A higher
+        # step is applied only after it was possible for
+        # idleIncreaseDelaySeconds without a break.
+        if(self.reportedAmpsActual < 1.0 and desiredAmpsOffered >= self.minAmpsTWCSupports):
+            steps = [x for x in idleOfferSteps if self.minAmpsTWCSupports <= x <= idleCap]
+            steps.append(self.minAmpsTWCSupports)
+            stepped = max([x for x in steps if x <= desiredAmpsOffered])
+            if(stepped > self.lastAmpsOffered >= self.minAmpsTWCSupports):
+                if(self.timeIdleIncreaseSeen == 0):
+                    self.timeIdleIncreaseSeen = now
+                if(now - self.timeIdleIncreaseSeen < idleIncreaseDelaySeconds):
+                    # Not yet: keep the current step.
+                    stepped = self.lastAmpsOffered
+                else:
+                    self.timeIdleIncreaseSeen = 0
+            else:
+                self.timeIdleIncreaseSeen = 0
+            desiredAmpsOffered = stepped
+        else:
+            self.timeIdleIncreaseSeen = 0
 
         if(debugLevel >= 10):
             print("desiredAmpsOffered reduced from " + str(maxAmpsToDivideAmongSlaves)

@@ -43,10 +43,6 @@ header('Cache-Control: no-cache, no-store, must-revalidate');
 
     <section class="chargers" id="chargers"></section>
 
-    <section class="card limits">
-        <h2>Limits</h2>
-        <dl id="limits"></dl>
-    </section>
 </main>
 
 <footer>
