@@ -245,9 +245,13 @@ dsmrState = '/home/pi/private/dsmr_state.json'
 dsmrMaxAgeSeconds = 10
 
 # Laur3ns: fail-safe current. If the meter data is missing, unreadable, invalid
-# or stale, limit all TWCs together to this value. The load logic also never
-# sets a budget below this value.
+# or stale, limit all TWCs together to this value.
 failSafeAmps = 6
+
+# Laur3ns: lowest budget the load logic can set when the meter data is valid.
+# 6 = never go below 6A, so a charging car is never paused.
+# 0 = when less than 6A is available, offer 0A and pause charging.
+minBudgetAmps = 0
 
 # Laur3ns: the Tesla car API (owner-api password login) no longer works and is
 # not used. When False, TWCManager never contacts the Tesla API.
@@ -1354,12 +1358,12 @@ def read_dsmr_current_max():
 
 def calc_max_amps_to_divide(current_max, current_amps_actual_all_twcs):
     # Laur3ns: current left for the TWCs on the most loaded phase. Never more
-    # than the TWC wiring can handle, never less than failSafeAmps.
+    # than the TWC wiring can handle, never less than minBudgetAmps.
     # Returns None if current_max is None (no valid meter data).
     if(current_max is None):
         return None
     available = mainFuseAmps - current_max + current_amps_actual_all_twcs
-    return max(failSafeAmps, min(wiringMaxAmpsAllTWCs, available))
+    return max(minBudgetAmps, min(wiringMaxAmpsAllTWCs, available))
 
 
 # Laur3ns: time when we first saw more current available than the current
@@ -1391,7 +1395,7 @@ def check_green_energy():
         if(debugLevel >= 1):
             print(time_now() + ": newMaxAmpsToDivideAmongSlaves ({}) = mainFuseAmps ({}) - current_max ({}) + current_amps_actual_all_twcs ({}), limits {}-{}A".format(
                   newMaxAmpsToDivideAmongSlaves, mainFuseAmps, current_max,
-                  current_amps_actual_all_twcs, failSafeAmps, wiringMaxAmpsAllTWCs))
+                  current_amps_actual_all_twcs, minBudgetAmps, wiringMaxAmpsAllTWCs))
 
         if(newMaxAmpsToDivideAmongSlaves - maxAmpsToDivideAmongSlaves > 1):
             # More than 1A extra is available. Wait increaseDelaySeconds before
