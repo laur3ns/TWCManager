@@ -41,4 +41,8 @@ if ($dsmr && isset($dsmr['state'])) {
     ];
 }
 
+// Version written by update-twc.sh on deploy.
+$ver = @file_get_contents(__DIR__ . '/version.json');
+$out['version'] = $ver ? json_decode($ver, true) : null;
+
 echo json_encode($out);
