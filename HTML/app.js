@@ -24,6 +24,15 @@
     function $(id) { return document.getElementById(id); }
     function fmt(v, d) { return (v === null || v === undefined || isNaN(v)) ? '–' : Number(v).toFixed(d === undefined ? 1 : d); }
     function pct(v, max) { return Math.max(0, Math.min(100, max > 0 ? v / max * 100 : 0)); }
+    // Dates as YYYYMMDD, times as 24h HH:MM:SS (local time).
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
+    function fmtTime(d) { return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); }
+    function fmtDateTime(d) { return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + ' ' + fmtTime(d).slice(0, 5); }
+    function renderVersion(v) {
+        $('version').textContent = (v && v.commit)
+            ? 'Version ' + v.commit + ' (' + fmtDateTime(new Date(v.commitTime * 1000)) + '), deployed ' + fmtDateTime(new Date(v.deployTime * 1000))
+            : 'Version unknown';
+    }
     function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
 
     function setStatus(level, text) {
@@ -127,7 +136,8 @@
             .then(function (r) { return r.json(); })
             .then(function (d) {
                 render(d);
-                $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+                renderVersion(d.version);
+                $('updated').textContent = 'Updated ' + fmtTime(new Date());
             })
             .catch(function () { setStatus('bad', 'Web server not reachable'); })
             .then(function () { setTimeout(load, REFRESH_MS); });

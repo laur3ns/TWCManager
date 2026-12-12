@@ -65,6 +65,12 @@ deploy() {
     sudo rsync -Ca --backup --backup-dir="$backup" "$APP_DIR/HTML/" "$WEB_DIR/" || return 1
     [ -d "$backup" ] && log "Overwritten web files saved in: $backup"
 
+    # Version info for the web page footer: commit, commit time, deploy time.
+    printf '{"commit":"%s","commitTime":%s,"deployTime":%s}\n' \
+        "$(git -C "$GIT_DIR" rev-parse --short HEAD)" \
+        "$(git -C "$GIT_DIR" log -1 --format=%ct)" \
+        "$(date +%s)" | sudo tee "$WEB_DIR/version.json" >/dev/null
+
     # systemd units: install or update them.
     local changed=0 unit
     for unit in twcmanager.service twc-update.service twc-update.timer; do
