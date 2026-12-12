@@ -125,3 +125,4 @@ def test_real_queue_removed_and_recreated(tmp_path):
             ns['webIPCqueue'].remove()
         except Exception:
             pass
+

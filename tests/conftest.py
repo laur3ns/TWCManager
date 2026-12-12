@@ -11,6 +11,7 @@ import math
 import os
 import threading
 import time
+import traceback
 from pathlib import Path
 
 import pytest
@@ -23,7 +24,7 @@ import config  # noqa: E402
 FUNCTIONS = {
     'log_throttled', 'read_dsmr_current_max', 'calc_max_amps_to_divide',
     'calc_share', 'calc_idle_offer', 'check_green_energy', 'lead_slave_twc',
-    'dsmr_state_path',
+    'dsmr_state_path', 'meter_watchdog', 'background_tasks_thread',
 }
 SETTINGS = {
     'mainFuseAmps', 'wiringMaxAmpsAllTWCs', 'wiringMaxAmpsPerTWC',
@@ -31,7 +32,8 @@ SETTINGS = {
     'idleOfferSteps', 'idleIncreaseDelaySeconds', 'increaseDelaySeconds',
     'timeIncreaseFirstSeen', 'meterFailSafe', 'meterCurrentMax',
     'meterReadTime', 'lastPrintedBudget', 'logThrottleTimes',
-    'meterFailSafeSince', 'failSafeAlertSeconds',
+    'meterFailSafeSince', 'failSafeAlertSeconds', 'meterWatchdogSeconds',
+    'meterWatchdogAlertTime',
 }
 
 
@@ -45,7 +47,7 @@ def load(dsmr_path):
               and node.targets[0].id in SETTINGS):
             nodes.append(node)
     ns = {
-        'json': json, 'math': math, 'os': os, 'time': time,
+        'json': json, 'math': math, 'os': os, 'time': time, 'traceback': traceback,
         'time_now': lambda: 'T', 'debugLevel': 0,
         'backgroundTasksLock': threading.Lock(),
         'maxAmpsToDivideAmongSlaves': 0, 'slaveTWCRoundRobin': [],

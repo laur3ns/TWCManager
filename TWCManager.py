@@ -54,6 +54,8 @@ import math
 import struct
 import traceback
 import sysv_ipc
+import sys
+import errno
 import json
 import os
 from datetime import datetime
@@ -308,6 +310,32 @@ def web_ipc_receive():
         return None
 
 
+# Laur3ns: errors in the main loop. If errors repeat (less than
+# loopErrorGapSeconds apart) for more than loopErrorExitSeconds, exit so that
+# systemd restarts TWCManager with a clean state.
+loopErrorExitSeconds = 60
+loopErrorGapSeconds = 2
+loopErrorSince = 0
+loopErrorLast = 0
+
+def main_loop_error(now):
+    """Record a main loop error. Return True if TWCManager must exit."""
+    global loopErrorSince, loopErrorLast
+    if(now - loopErrorLast > loopErrorGapSeconds):
+        loopErrorSince = now
+    loopErrorLast = now
+    return now - loopErrorSince > loopErrorExitSeconds
+
+
+def serial_port_lost(e):
+    """Return True if the error means the RS-485 adapter is gone (USB
+    disconnect or reset). The port cannot be used again: exit and restart."""
+    if(isinstance(e, serial.SerialException)):
+        return True
+    return (isinstance(e, OSError)
+            and e.errno in (errno.EIO, errno.ENXIO, errno.ENODEV, errno.EBADF))
+
+
 def delete_slave(deleteSlaveID):
     global slaveTWCs, slaveTWCRoundRobin
 
@@ -361,12 +389,18 @@ def background_tasks_thread():
             print(time_now() + ': background_tasks_thread - {} '.format(task['cmd']))
 
 
-        if(task['cmd'] == 'checkGreenEnergy'):
-            check_green_energy()
+        # Laur3ns: an error must not stop this thread. Without the thread the
+        # budget is never updated and the fail safe never starts.
+        try:
+            if(task['cmd'] == 'checkGreenEnergy'):
+                check_green_energy()
+        except Exception:
+            log_throttled('background-error', time_now() + ": ERROR in background task "
+                          + str(task['cmd']) + ":\n" + traceback.format_exc())
 
         # Delete task['cmd'] from backgroundTasksCmds such that
         # queue_background_task() can queue another task['cmd'] in the future.
-        del backgroundTasksCmds[task['cmd']]
+        backgroundTasksCmds.pop(task['cmd'], None)
 
         # task_done() must be called to let the queue know the task is finished.
         # backgroundTasksQueue.join() can then be used to block until all tasks
@@ -494,6 +528,28 @@ lastPrintedBudget = -100
 meterFailSafeSince = 0
 failSafeAlertSeconds = cfg['failSafeAlertSeconds']
 
+# Laur3ns: second guard for the fail safe. If the background thread did not
+# check the meter for meterWatchdogSeconds, limit the TWCs to failSafeAmps.
+meterWatchdogSeconds = 10
+meterWatchdogAlertTime = 0
+
+def meter_watchdog(now):
+    global maxAmpsToDivideAmongSlaves, meterWatchdogAlertTime
+    if(meterReadTime == 0 or now - meterReadTime <= meterWatchdogSeconds):
+        return False
+    with backgroundTasksLock:
+        if(maxAmpsToDivideAmongSlaves > failSafeAmps):
+            maxAmpsToDivideAmongSlaves = failSafeAmps
+    log_throttled('meter-watchdog', time_now() + ": FAIL SAFE: no meter check for {:.0f}s, "
+                  "limit TWCs to {}A".format(now - meterReadTime, failSafeAmps))
+    if(now - meterWatchdogAlertTime > 3600):
+        meterWatchdogAlertTime = now
+        send_alert('meter-watchdog', 'Meter check stopped',
+                   'The meter was not checked for {:.0f} s. The chargers are limited to {}A.'
+                   .format(now - meterReadTime, failSafeAmps))
+    return True
+
+
 def check_green_energy():
     # Laur3ns: this no longer checks green energy. It limits TWC charging so the
     # house plus the TWCs stay below the main fuse rating, using the DSMR meter.
@@ -553,9 +609,8 @@ def check_green_energy():
     # Use backgroundTasksLock to prevent changing maxAmpsToDivideAmongSlaves
     # if the main thread is in the middle of examining and later using
     # that value.
-    backgroundTasksLock.acquire()
-    maxAmpsToDivideAmongSlaves = newMaxAmpsToDivideAmongSlaves
-    backgroundTasksLock.release()
+    with backgroundTasksLock:
+        maxAmpsToDivideAmongSlaves = newMaxAmpsToDivideAmongSlaves
 
 #
 # End functions
@@ -712,38 +767,38 @@ class TWCSlave:
         if(now - timeLastGreenEnergyCheck > 1):
             timeLastGreenEnergyCheck = now
             queue_background_task({'cmd':'checkGreenEnergy'})
+        meter_watchdog(now)
 
         # Use backgroundTasksLock to prevent the background thread from changing
         # the value of maxAmpsToDivideAmongSlaves after we've checked the value
         # is safe to use but before we've used it.
-        backgroundTasksLock.acquire()
+        # Laur3ns: 'with' releases the lock also after an error. A lock left
+        # locked stops the main loop at the next heartbeat.
+        with backgroundTasksLock:
+            if(maxAmpsToDivideAmongSlaves > wiringMaxAmpsAllTWCs):
+                # Never tell the slaves to draw more amps than the physical charger
+                # wiring can handle.
+                if(debugLevel >= 1):
+                    print(time_now() +
+                        " ERROR: maxAmpsToDivideAmongSlaves " + str(maxAmpsToDivideAmongSlaves) +
+                        " > wiringMaxAmpsAllTWCs " + str(wiringMaxAmpsAllTWCs) +
+                        ".\nSee notes above wiringMaxAmpsAllTWCs in the 'Configuration parameters' section.")
+                maxAmpsToDivideAmongSlaves = wiringMaxAmpsAllTWCs
 
-        if(maxAmpsToDivideAmongSlaves > wiringMaxAmpsAllTWCs):
-            # Never tell the slaves to draw more amps than the physical charger
-            # wiring can handle.
-            if(debugLevel >= 1):
-                print(time_now() +
-                    " ERROR: maxAmpsToDivideAmongSlaves " + str(maxAmpsToDivideAmongSlaves) +
-                    " > wiringMaxAmpsAllTWCs " + str(wiringMaxAmpsAllTWCs) +
-                    ".\nSee notes above wiringMaxAmpsAllTWCs in the 'Configuration parameters' section.")
-            maxAmpsToDivideAmongSlaves = wiringMaxAmpsAllTWCs
+            # Determine how many cars are charging and how many amps they're using
+            desiredAmpsOffered, numCarsCharging = calc_share(
+                maxAmpsToDivideAmongSlaves,
+                [t.reportedAmpsActual for t in slaveTWCRoundRobin if t.TWCID != self.TWCID])
 
-        # Determine how many cars are charging and how many amps they're using
-        desiredAmpsOffered, numCarsCharging = calc_share(
-            maxAmpsToDivideAmongSlaves,
-            [t.reportedAmpsActual for t in slaveTWCRoundRobin if t.TWCID != self.TWCID])
+            desiredAmpsOffered, self.timeIdleIncreaseSeen = calc_idle_offer(
+                desiredAmpsOffered, self.reportedAmpsActual, self.minAmpsTWCSupports,
+                self.lastAmpsOffered, self.timeIdleIncreaseSeen, now)
 
-        desiredAmpsOffered, self.timeIdleIncreaseSeen = calc_idle_offer(
-            desiredAmpsOffered, self.reportedAmpsActual, self.minAmpsTWCSupports,
-            self.lastAmpsOffered, self.timeIdleIncreaseSeen, now)
-
-        if(debugLevel >= 10):
-            print("desiredAmpsOffered reduced from " + str(maxAmpsToDivideAmongSlaves)
-                  + " to " + str(desiredAmpsOffered)
-                  + " with " + str(numCarsCharging)
-                  + " cars charging.")
-
-        backgroundTasksLock.release()
+            if(debugLevel >= 10):
+                print("desiredAmpsOffered reduced from " + str(maxAmpsToDivideAmongSlaves)
+                      + " to " + str(desiredAmpsOffered)
+                      + " with " + str(numCarsCharging)
+                      + " cars charging.")
 
         minAmpsToOffer = minAmpsPerTWC
         if(self.minAmpsTWCSupports > minAmpsToOffer):
@@ -1700,12 +1755,19 @@ while True:
         break
 
     except Exception as e:
-        # Print info about unhandled exceptions, then continue.  Search for
-        # 'Traceback' to find these in the log.
-        traceback.print_exc()
-
-        # Sleep 5 seconds so the user might see the error.
-        time.sleep(5)
+        # Laur3ns: log the error (at most once per minute) and continue at
+        # once, so heartbeats and RS-485 reads go on. The original code slept
+        # 5 s here, which dropped the chargers when an error repeated.
+        if(serial_port_lost(e)):
+            print(time_now() + ": ERROR: RS-485 adapter lost (" + str(e) + "). "
+                  "Exit; systemd starts TWCManager again and opens the port.")
+            sys.exit(1)
+        log_throttled('loop-error', time_now() + ": ERROR in main loop:\n" + traceback.format_exc())
+        if(main_loop_error(time.time())):
+            print(time_now() + ": ERROR: main loop errors for more than {}s. "
+                  "Exit; systemd starts TWCManager again.".format(loopErrorExitSeconds))
+            sys.exit(1)
+        time.sleep(0.1)
 
 
 # Wait for background tasks thread to finish all tasks.
