@@ -1,46 +1,22 @@
 #!/bin/bash
-# description: Script to easily start, stop or restart TWCManager, or check the status.
-# last update: Feb 2, 2020 by laur3ns
+# Start, stop or restart the TWCManager service, show its status or log.
+# TWCManager runs as the systemd service 'twcmanager' (user pi).
 
-start() {
-   echo -n "Starting TWCManager... "
-   screen -S twc -Q select 2>&1 >/dev/null
-   if [ $? -eq 0 ]; then
-      echo "Already running, stop first!"
-   else
-      screen -dm -S twc -L -Logfile ~/scripts/twc/TWCManager.log ~/scripts/twc/TWCManager.py && echo "OK"
-   fi
-}
+SERVICE=twcmanager
 
-stop() {
-   echo -n "Stopping TWCManager... "
-   screen -S twc -X quit && echo "DONE"
-   killall -q TWCManager.py
-}
-
-status() {
-   # ps auxww | fgrep TWCManager | fgrep -v grep
-   echo -n "TWC Manager running? "
-   screen -S twc -Q select && echo "YES! To connect run 'screen -r twc' and exit with Ctrl-A, Ctrl-D"
-}
-
-case "$1" in 
-    start)
-       start
-       ;;
-    stop)
-       stop
-       ;;
-    restart)
-       stop
-       start
-       status
-       ;;
+case "$1" in
+    start|stop|restart)
+        sudo systemctl "$1" "$SERVICE"
+        systemctl --no-pager status "$SERVICE" | head -5
+        ;;
     status)
-       status
-       ;;
+        systemctl --no-pager status "$SERVICE"
+        ;;
+    log)
+        # Follow the log. Exit with Ctrl-C (this does not stop TWCManager).
+        journalctl -u "$SERVICE" -f -n 100
+        ;;
     *)
-       echo "Usage: $0 {start|stop|status|restart}"
+        echo "Usage: $0 {start|stop|restart|status|log}"
+        exit 1
 esac
-
-exit 0

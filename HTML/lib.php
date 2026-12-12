@@ -8,6 +8,13 @@ $twcScriptDir = "/home/pi/scripts/twc/";
 // DSMR meter state file (written by the meter reader every second).
 $dsmrStateFile = "/home/pi/private/dsmr_state.json";
 
+// Display names for the chargers, by TWC ID. Chargers are shown in this
+// order. Unknown IDs are shown as "Charger <ID>".
+$chargerNames = [
+    '3760' => 'Left Charger',
+    '0861' => 'Right Charger',
+];
+
 $ipcQueue = msg_get_queue(ftok($twcScriptDir, "T"), 0666);
 
 function ipcSend($msgTime, $msgID, $msg, $type = 2)
