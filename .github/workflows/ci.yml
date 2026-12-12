@@ -20,9 +20,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: pip install -r requirements-dev.txt
       - name: Compile
-        run: python -W error -m py_compile TWCManager.py twc-alert.py
+        run: python -W error -m py_compile TWCManager.py config.py twc-alert.py
       - name: Lint (errors only)
-        run: flake8 --select=E9,F63,F7,F821,F822,F823 TWCManager.py twc-alert.py tests
+        run: flake8 --select=E9,F63,F7,F821,F822,F823 TWCManager.py config.py twc-alert.py tests
       - name: Unit tests
         run: pytest -q tests
 

@@ -64,90 +64,26 @@ import threading
 #
 # Configuration parameters
 #
+# Laur3ns: the settings, their defaults and their ranges are in config.py.
+# Local overrides: /home/pi/private/twcmanager.json (outside Git), for example
+# {"debugLevel": 2}. See config.py.
+import config
+cfg, cfgSources, cfgErrors = config.load()
 
-# Most users will have only one ttyUSB adapter plugged in and the default value
-# of '/dev/ttyUSB0' below will work. If not, run 'dmesg |grep ttyUSB' on the
-# command line to find your rs485 adapter and put its ttyUSB# value in the
-# parameter below.
-# If you're using a non-USB adapter like an RS485 shield, the value may need to
-# be something like '/dev/serial0'.
-rs485Adapter = '/dev/serial/by-id/usb-FTDI_USB-RS485_Cable_FT2URZ1S-if00-port0'
-
-# Set wiringMaxAmpsAllTWCs to the maximum number of amps your charger wiring
-# can handle. I default this to a low 6A which should be safe with the minimum
-# standard of wiring in the areas of the world that I'm aware of.
-# Most U.S. chargers will be wired to handle at least 40A and sometimes 80A,
-# whereas EU chargers will handle at most 32A (using 3 AC lines instead of 2 so
-# the total power they deliver is similar).
-# Setting wiringMaxAmpsAllTWCs too high will trip the circuit breaker on your
-# charger at best or START A FIRE if the circuit breaker malfunctions.
-# Keep in mind that circuit breakers are designed to handle only 80% of their
-# max power rating continuously, so if your charger has a 50A circuit breaker,
-# put 50 * 0.8 = 40 here.
-# 40 amp breaker * 0.8 = 32 here.
-# 30 amp breaker * 0.8 = 24 here.
-# 100 amp breaker * 0.8 = 80 here.
-# IF YOU'RE NOT SURE WHAT TO PUT HERE, ASK THE ELECTRICIAN WHO INSTALLED YOUR
-# CHARGER.
-# Laur3ns: wiring and RCBOs are rated for 25A.
-wiringMaxAmpsAllTWCs = 25
-
-# Laur3ns: rating of the main grid connection, per phase (3x25A). The load
-# logic uses this value to calculate how much current is left for the TWCs:
-# mainFuseAmps - highest phase current at the meter + current the TWCs draw now.
-mainFuseAmps = 25
-
-# If all your chargers share a single circuit breaker, set wiringMaxAmpsPerTWC
-# to the same value as wiringMaxAmpsAllTWCs.
-# Rarely, each TWC will be wired to its own circuit breaker. If you're
-# absolutely sure your chargers each have a separate breaker, put the value of
-# that breaker * 0.8 here, and put the sum of all breakers * 0.8 as the value of
-# wiringMaxAmpsAllTWCs.
-# For example, if you have two TWCs each with a 50A breaker, set
-# wiringMaxAmpsPerTWC = 50 * 0.8 = 40 and wiringMaxAmpsAllTWCs = 40 + 40 = 80.
-wiringMaxAmpsPerTWC = 25
-
-# Charging efficiency at low current: see docs/PROTOCOL.md.
-# Nicer82: set to 0 to start charing as soon as there is any surplus energy
-minAmpsPerTWC = 0
-
-# Laur3ns: Read DSMR info from json
-dsmrState = '/home/pi/private/dsmr_state.json'
-
-# Laur3ns: the DSMR state file normally updates every second. If the file is
-# older than this many seconds, the data is treated as stale.
-dsmrMaxAgeSeconds = 10
-
-# Laur3ns: fail-safe current. If the meter data is missing, unreadable, invalid
-# or stale, limit all TWCs together to this value.
-failSafeAmps = 6
-
-# Laur3ns: lowest budget the load logic can set when the meter data is valid.
-# 6 = never go below 6A, so a charging car is never paused.
-# 0 = when less than 6A is available, offer 0A and pause charging.
-minBudgetAmps = 0
-
-# Laur3ns: most current offered to a TWC with no car drawing current. Some
-# cars check the offered current when they plan a charge, so 16A (11kW on
-# three phases) is used. Always limited by the available budget.
-idleOfferAmps = 16
-
-# Laur3ns: steps for the offer to an idle TWC, and the delay before an idle
-# TWC gets a higher step. This keeps the pilot signal stable for parked cars.
-idleOfferSteps = [6, 10, 16]
-idleIncreaseDelaySeconds = 300
-
-# Choose how much debugging info to output.
-# 0 is no output other than errors.
-# 1 is just the most useful info.
-# 2-8 add debugging info
-# 9 includes raw RS-485 messages transmitted and received (2-3 per sec)
-# 10 is all info.
-# 11 is more than all info.  ;)
-debugLevel = 1
-
-# Choose whether to display milliseconds after time on each line of debug info.
-displayMilliseconds = False
+rs485Adapter = cfg['rs485Adapter']
+wiringMaxAmpsAllTWCs = cfg['wiringMaxAmpsAllTWCs']
+wiringMaxAmpsPerTWC = cfg['wiringMaxAmpsPerTWC']
+mainFuseAmps = cfg['mainFuseAmps']
+minAmpsPerTWC = cfg['minAmpsPerTWC']
+dsmrState = cfg['dsmrState']
+dsmrMaxAgeSeconds = cfg['dsmrMaxAgeSeconds']
+failSafeAmps = cfg['failSafeAmps']
+minBudgetAmps = cfg['minBudgetAmps']
+idleOfferAmps = cfg['idleOfferAmps']
+idleOfferSteps = cfg['idleOfferSteps']
+idleIncreaseDelaySeconds = cfg['idleIncreaseDelaySeconds']
+debugLevel = cfg['debugLevel']
+displayMilliseconds = cfg['displayMilliseconds']
 
 # TWC's rs485 port runs at 9600 baud which has been verified with an
 # oscilloscope. Don't change this unless something changes in future hardware.
@@ -506,7 +442,7 @@ def calc_max_amps_to_divide(current_max, current_amps_actual_all_twcs):
 # Laur3ns: time when we first saw more current available than the current
 # budget. Increases are applied only after increaseDelaySeconds, decreases at
 # once.
-increaseDelaySeconds = 10
+increaseDelaySeconds = cfg['increaseDelaySeconds']
 timeIncreaseFirstSeen = 0
 
 # Laur3ns: last meter result, for the web interface.
@@ -515,7 +451,7 @@ meterCurrentMax = None
 meterReadTime = 0
 lastPrintedBudget = -100
 meterFailSafeSince = 0
-failSafeAlertSeconds = 300
+failSafeAlertSeconds = cfg['failSafeAlertSeconds']
 
 def check_green_energy():
     # Laur3ns: this no longer checks green energy. It limits TWC charging so the
@@ -1217,6 +1153,15 @@ ser = serial.Serial(rs485Adapter, baud, timeout=0)
 # Create a background thread to handle tasks that take too long on the main
 # thread.  For a primer on threads in Python, see:
 # http://www.laurentluce.com/posts/python-threads-synchronization-locks-rlocks-semaphores-conditions-events-and-queues/
+# Laur3ns: report settings from the override file and any errors in it.
+for name in cfg:
+    if(cfgSources[name] == 'file'):
+        print("Setting from " + config.CONFIG_FILE + ": " + name + " = " + repr(cfg[name]))
+if(cfgErrors):
+    for err in cfgErrors:
+        print("ERROR: settings: " + err)
+    send_alert('config', 'Error in TWCManager settings', '\n'.join(cfgErrors))
+
 backgroundTasksThread = threading.Thread(target=background_tasks_thread, args = ())
 backgroundTasksThread.daemon = True
 backgroundTasksThread.start()
@@ -1374,14 +1319,12 @@ while True:
                     # dumpState commands are used for debugging. They are called
                     # using a web page:
                     # http://(Pi address)/index.php?submit=1&dumpState=1
-                    webResponseMsg = ('time=' + str(now)
-                        + ', rs485Adapter=' + rs485Adapter
-                        + ', baud=' + str(baud)
-                        + ', wiringMaxAmpsAllTWCs=' + str(wiringMaxAmpsAllTWCs)
-                        + ', wiringMaxAmpsPerTWC=' + str(wiringMaxAmpsPerTWC)
-                        + ', minAmpsPerTWC=' + str(minAmpsPerTWC)
-                        + ', debugLevel=' + str(debugLevel)
-                        + '\n')
+                    webResponseMsg = ('time=' + str(now) + ', baud=' + str(baud)
+                        + ', debugLevel (live)=' + str(debugLevel) + '\n'
+                        + 'Settings (source: default or ' + config.CONFIG_FILE + '):\n'
+                        + config.describe(cfg, cfgSources) + '\n')
+                    for err in cfgErrors:
+                        webResponseMsg += 'Settings error: ' + err + '\n'
                     webResponseMsg += 'slaveTWCRoundRobin:\n'
                     for slaveTWC in slaveTWCRoundRobin:
                         webResponseMsg += str(slaveTWC.__dict__) + '\n'
