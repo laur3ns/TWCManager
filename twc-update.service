@@ -1,0 +1,13 @@
+# Runs update-twc.sh --auto. Started every minute by twc-update.timer.
+# Installed by update-twc.sh. Log: journalctl -u twc-update
+[Unit]
+Description=TWCManager auto-update from GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=pi
+Group=pi
+ExecStart=/home/pi/scripts/twc/update-twc.sh --auto
+SyslogIdentifier=twc-update

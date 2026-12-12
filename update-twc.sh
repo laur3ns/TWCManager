@@ -1,15 +1,35 @@
 #!/bin/bash
 # Update TWCManager from GitHub and deploy it on the Pi.
+#
+#   update-twc.sh           Interactive: show changes, ask, then update.
+#   update-twc.sh --auto    Non-interactive (used by twc-update.timer every
+#                           minute): update only if GitHub has a new commit.
+#
 # One run is enough: if this script itself changed in Git, it installs the
 # new version of itself and runs that version.
+# If the service does not run after an update, the previous version is
+# deployed again and the new commit is skipped until a newer one arrives.
 
 GIT_DIR=/home/pi/scripts/git/TWCManager
 APP_DIR=/home/pi/scripts/twc
 WEB_DIR=/var/www/html
 SELF="$APP_DIR/update-twc.sh"
+BAD_COMMIT_FILE=/home/pi/scripts/twc-bad-commit
+LOCK_FILE=/tmp/twc-update.lock
+BRANCH=master
+
+AUTO=0
+AFTER_PULL=0
+for arg in "$@"; do
+    case "$arg" in
+        --auto) AUTO=1 ;;
+        --after-pull) AFTER_PULL=1 ;;
+    esac
+done
+
+log() { echo "update-twc: $*"; }
 
 confirm() {
-    # call with a prompt string or use a default
     read -r -p "${1:-Are you sure? [y/N]} " response
     case "$response" in
         [yY][eE][sS]|[yY]) true ;;
@@ -17,60 +37,123 @@ confirm() {
     esac
 }
 
-main() {
-    cd "$GIT_DIR" || exit 1
-
-    if [ "$1" != "--after-pull" ]; then
-        git fetch || exit 1
-        git diff --name-only HEAD origin/master
-        confirm || exit 1
-        git pull || exit 1
-
-        # If this script changed, install the new version and run it.
-        if ! cmp -s "$GIT_DIR/update-twc.sh" "$SELF"; then
-            echo "update-twc.sh changed, running the new version..."
-            install -m 755 "$GIT_DIR/update-twc.sh" "$SELF" || exit 1
-            exec "$SELF" --after-pull
-        fi
-    fi
-
+deploy() {
     # Check the Python code before it replaces the running version.
-    python3 -m py_compile "$GIT_DIR/TWCManager.py" || { echo "TWCManager.py has errors, update stopped."; exit 1; }
+    python3 -W ignore -m py_compile "$GIT_DIR/TWCManager.py" || { log "TWCManager.py has errors, deploy stopped."; return 1; }
 
     # App files
-    rsync -Cavr --progress --delete \
+    rsync -Ca --delete \
      --exclude=.gitignore \
      --exclude=TWCManagerSettings.txt \
      --exclude=TWCManager.log \
      --exclude=__pycache__ \
-     "$GIT_DIR/" "$APP_DIR/" || exit 1
+     "$GIT_DIR/" "$APP_DIR/" || return 1
     chmod +x "$APP_DIR/TWCManager.py" "$APP_DIR/twcmanagerctl" "$APP_DIR/update-twc.sh"
 
     # Web interface: copy HTML/ to the web server root. Files with the same
     # name are overwritten; the old version of each overwritten file is kept
     # in a dated backup folder outside the web root. Other files stay.
-    BACKUP="/home/pi/scripts/twc-web-backup-$(date +%Y%m%d-%H%M%S)"
-    sudo rsync -Cavr --progress --backup --backup-dir="$BACKUP" \
-     "$APP_DIR/HTML/" "$WEB_DIR/" || exit 1
-    [ -d "$BACKUP" ] && echo "Overwritten web files saved in: $BACKUP"
+    local backup="/home/pi/scripts/twc-web-backup-$(date +%Y%m%d-%H%M%S)"
+    sudo rsync -Ca --backup --backup-dir="$backup" "$APP_DIR/HTML/" "$WEB_DIR/" || return 1
+    [ -d "$backup" ] && log "Overwritten web files saved in: $backup"
 
-    # systemd service: install or update it, and stop the old screen session.
-    if ! cmp -s "$APP_DIR/twcmanager.service" /etc/systemd/system/twcmanager.service; then
-        sudo install -m 644 "$APP_DIR/twcmanager.service" /etc/systemd/system/twcmanager.service || exit 1
+    # systemd units: install or update them.
+    local changed=0 unit
+    for unit in twcmanager.service twc-update.service twc-update.timer; do
+        if ! cmp -s "$APP_DIR/$unit" "/etc/systemd/system/$unit"; then
+            sudo install -m 644 "$APP_DIR/$unit" "/etc/systemd/system/$unit" || return 1
+            changed=1
+        fi
+    done
+    if [ $changed -eq 1 ]; then
         sudo systemctl daemon-reload
         sudo systemctl enable twcmanager
+        sudo systemctl enable --now twc-update.timer
     fi
+
+    # Stop the old screen session if it still runs.
     if screen -S twc -Q select >/dev/null 2>&1; then
-        echo "Stopping old screen session 'twc'..."
+        log "Stopping old screen session 'twc'..."
         screen -S twc -X quit
         sleep 2
     fi
 
-    # Restart
-    "$APP_DIR/twcmanagerctl" restart
+    sudo systemctl restart twcmanager
 }
+
+# Return 0 if the service is running and did not restart for 20 seconds.
+service_healthy() {
+    local before after
+    before=$(systemctl show -p NRestarts --value twcmanager)
+    sleep 20
+    after=$(systemctl show -p NRestarts --value twcmanager)
+    systemctl is-active --quiet twcmanager && [ "$before" = "$after" ]
+}
+
+main() {
+    cd "$GIT_DIR" || exit 1
+
+    if [ $AFTER_PULL -eq 0 ]; then
+        if [ $AUTO -eq 1 ]; then
+            # Cheap check: compare the GitHub commit with the local one.
+            local remote
+            remote=$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)
+            [ -z "$remote" ] && { log "Cannot reach GitHub."; exit 0; }
+            [ "$remote" = "$(git rev-parse HEAD)" ] && exit 0
+            [ "$remote" = "$(cat "$BAD_COMMIT_FILE" 2>/dev/null)" ] && exit 0
+            log "New commit on GitHub: $remote"
+        fi
+
+        git fetch -q origin "$BRANCH" || exit 1
+        if [ $AUTO -eq 0 ]; then
+            git diff --name-only HEAD "origin/$BRANCH"
+            confirm || exit 1
+        fi
+        export TWC_PREVIOUS_COMMIT=$(git rev-parse HEAD)
+        git merge -q --ff-only "origin/$BRANCH" || { log "git merge failed."; exit 1; }
+
+        # If this script changed, install the new version and run it.
+        if ! cmp -s "$GIT_DIR/update-twc.sh" "$SELF"; then
+            log "update-twc.sh changed, running the new version..."
+            install -m 755 "$GIT_DIR/update-twc.sh" "$SELF" || exit 1
+            if [ $AUTO -eq 1 ]; then
+                exec "$SELF" --after-pull --auto
+            else
+                exec "$SELF" --after-pull
+            fi
+        fi
+    fi
+
+    local new prev
+    new=$(git rev-parse HEAD)
+    prev="${TWC_PREVIOUS_COMMIT:-}"
+
+    if deploy && service_healthy; then
+        log "Updated to $new. TWCManager is running."
+        rm -f "$BAD_COMMIT_FILE"
+        "$APP_DIR/twcmanagerctl" status | head -5
+        exit 0
+    fi
+
+    log "ERROR: update to $new failed or TWCManager does not run."
+    if [ -n "$prev" ] && [ "$prev" != "$new" ]; then
+        log "Rolling back to $prev."
+        echo "$new" > "$BAD_COMMIT_FILE"
+        git reset -q --hard "$prev"
+        if deploy && service_healthy; then
+            log "Rollback done. Commit $new is skipped until a newer commit arrives."
+        else
+            log "ERROR: rollback also failed. Check: twcmanagerctl log"
+        fi
+    fi
+    exit 1
+}
+
+# Only one update at a time.
+exec 9>"$LOCK_FILE"
+flock -n 9 || exit 0
 
 # Run main only after bash has read the whole file, so it is safe to
 # replace this file while it runs.
-main "$@"
+main
 exit
