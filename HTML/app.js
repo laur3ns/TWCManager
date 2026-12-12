@@ -1,0 +1,140 @@
+// TWCManager web interface. Polls api.php and renders the page.
+(function () {
+    'use strict';
+
+    var REFRESH_MS = 5000;
+    var CHARGER_COLOURS = ['c1', 'c2', 'c3'];
+
+    // TWC heartbeat states (from the TWCManager protocol notes).
+    var STATES = {
+        0: 'Ready', 1: 'Charging', 2: 'Error', 3: 'Not charging',
+        4: 'Ready to charge', 5: 'Busy', 8: 'Starting to charge'
+    };
+
+    function $(id) { return document.getElementById(id); }
+    function fmt(v, d) { return (v === null || v === undefined || isNaN(v)) ? '–' : Number(v).toFixed(d === undefined ? 1 : d); }
+    function pct(v, max) { return Math.max(0, Math.min(100, max > 0 ? v / max * 100 : 0)); }
+    function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
+    function setStatus(level, text) {
+        var el = $('status');
+        el.className = 'status ' + level;
+        $('statusText').textContent = text;
+    }
+
+    function renderGrid(meter, app) {
+        var fuse = app ? app.mainFuseAmps : 25;
+        var html = '';
+        ['l1', 'l2', 'l3'].forEach(function (p) {
+            var v = meter ? meter[p] : null;
+            var level = v === null ? '' : (v > fuse ? 'over' : (v > fuse * 0.85 ? 'high' : ''));
+            html += '<div class="phase ' + level + '">' +
+                '<span class="phase-name">' + p.toUpperCase() + '</span>' +
+                '<div class="bar"><div class="bar-fill" style="width:' + pct(v || 0, fuse) + '%"></div></div>' +
+                '<span class="phase-value">' + fmt(v) + ' A</span></div>';
+        });
+        $('phases').innerHTML = html;
+        $('kpiMax').textContent = meter ? fmt(meter.max) + ' A' : '–';
+        $('kpiPower').textContent = meter && meter.power !== null ? fmt(meter.power / 1000, 2) + ' kW' : '–';
+        $('kpiFuse').textContent = fuse + ' A';
+        $('meterMeta').textContent = meter ? 'Meter data ' + meter.age + ' s old' : 'No meter data';
+    }
+
+    function renderBudget(app) {
+        var budget = app.maxAmpsToDivide;
+        var cap = app.wiringMaxAmpsAllTWCs;
+        $('budgetAmps').textContent = fmt(budget);
+        $('budgetMeta').textContent = 'of ' + cap + ' A max for all chargers';
+
+        var used = 0, segs = '', legend = '';
+        app.twcs.forEach(function (t, i) {
+            var c = CHARGER_COLOURS[i % CHARGER_COLOURS.length];
+            used += t.ampsActual;
+            segs += '<div class="seg ' + c + '" style="width:' + pct(t.ampsActual, cap) + '%" title="Charger ' + (i + 1) + ': ' + fmt(t.ampsActual) + ' A"></div>';
+            legend += '<li><span class="sw ' + c + '"></span>Charger ' + (i + 1) + ' <strong>' + fmt(t.ampsActual) + ' A</strong></li>';
+        });
+        var free = Math.max(0, budget - used);
+        segs += '<div class="seg free" style="width:' + pct(free, cap) + '%"></div>';
+        legend += '<li><span class="sw free"></span>Unused budget <strong>' + fmt(free) + ' A</strong></li>';
+        // Marker for the current budget on the 0..cap scale.
+        segs += '<div class="marker" style="left:' + pct(budget, cap) + '%"></div>';
+        $('split').innerHTML = segs;
+        $('legend').innerHTML = legend;
+    }
+
+    function renderChargers(app) {
+        if (!app.twcs.length) {
+            $('chargers').innerHTML = '<div class="card empty">No chargers found on the RS-485 bus.</div>';
+            return;
+        }
+        var html = '';
+        app.twcs.forEach(function (t, i) {
+            var c = CHARGER_COLOURS[i % CHARGER_COLOURS.length];
+            var charging = t.ampsActual >= 1;
+            var label = charging ? 'Charging' : (t.ampsOffered > 0 ? 'Waiting for car' : 'Paused, no power offered');
+            if (t.state === 2) { label = 'Error'; }
+            var cls = t.state === 2 ? 'error' : (charging ? 'charging' : 'idle');
+            var max = Math.min(app.wiringMaxAmpsPerTWC, t.maxAmps || app.wiringMaxAmpsPerTWC);
+            html += '<article class="card charger ' + cls + '">' +
+                '<img src="twc.png" alt="" class="charger-img">' +
+                '<div class="charger-body">' +
+                '<div class="card-head"><h2><span class="sw ' + c + '"></span>Charger ' + (i + 1) + '</h2>' +
+                '<span class="meta">ID ' + esc(t.id) + '</span></div>' +
+                '<div class="pill ' + cls + '">' + label + '</div>' +
+                '<div class="charger-amps"><span class="big">' + fmt(t.ampsActual) + '</span><span class="unit">A drawn</span></div>' +
+                '<div class="bar"><div class="bar-fill ' + c + '" style="width:' + pct(t.ampsActual, max) + '%"></div>' +
+                '<div class="marker" style="left:' + pct(Math.max(0, t.ampsOffered), max) + '%" title="Offered"></div></div>' +
+                '<dl class="facts">' +
+                '<dt>Offered</dt><dd>' + fmt(Math.max(0, t.ampsOffered)) + ' A</dd>' +
+                '<dt>Max</dt><dd>' + max + ' A</dd>' +
+                '<dt>TWC state</dt><dd>' + esc(STATES[t.state] || ('Code ' + t.state)) + '</dd>' +
+                '<dt>Last seen</dt><dd>' + t.lastSeen + ' s ago</dd>' +
+                '</dl></div></article>';
+        });
+        $('chargers').innerHTML = html;
+    }
+
+    function renderLimits(app) {
+        var rows = [
+            ['Main fuse (per phase)', app.mainFuseAmps + ' A'],
+            ['Max all chargers', app.wiringMaxAmpsAllTWCs + ' A'],
+            ['Max per charger', app.wiringMaxAmpsPerTWC + ' A'],
+            ['Fail safe (bad meter data)', app.failSafeAmps + ' A'],
+            ['Minimum budget', app.minBudgetAmps + ' A' + (app.minBudgetAmps === 0 ? ' (pause allowed)' : '')]
+        ];
+        $('limits').innerHTML = rows.map(function (r) { return '<div><dt>' + r[0] + '</dt><dd>' + r[1] + '</dd></div>'; }).join('');
+    }
+
+    function render(data) {
+        var app = data.app, meter = data.meter;
+        renderGrid(meter, app);
+        if (!app) {
+            setStatus('bad', data.error || 'TWCManager not reachable');
+            return;
+        }
+        renderBudget(app);
+        renderChargers(app);
+        renderLimits(app);
+        if (app.meterFailSafe) {
+            setStatus('warn', 'FAIL SAFE: meter data invalid, limited to ' + app.failSafeAmps + ' A');
+        } else if (meter && meter.max > app.mainFuseAmps) {
+            setStatus('bad', 'Main fuse overloaded');
+        } else {
+            setStatus('ok', 'Normal');
+        }
+    }
+
+    function load() {
+        fetch('api.php', { cache: 'no-store' })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                render(d);
+                $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+            })
+            .catch(function () { setStatus('bad', 'Web server not reachable'); })
+            .then(function () { setTimeout(load, REFRESH_MS); });
+    }
+
+    // Allow a static preview with ?demo (no Pi needed).
+    if (window.TWC_DEMO) { render(window.TWC_DEMO); } else { load(); }
+})();
