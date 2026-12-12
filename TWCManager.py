@@ -65,7 +65,7 @@ import threading
 # Configuration parameters
 #
 # Laur3ns: the settings, their defaults and their ranges are in config.py.
-# Local overrides: /home/pi/private/twcmanager.json (outside Git), for example
+# Local overrides: /home/pi/.config/twcmanager/twcmanager.json (outside Git), for example
 # {"debugLevel": 2}. See config.py.
 import config
 cfg, cfgSources, cfgErrors = config.load()
@@ -76,6 +76,7 @@ wiringMaxAmpsPerTWC = cfg['wiringMaxAmpsPerTWC']
 mainFuseAmps = cfg['mainFuseAmps']
 minAmpsPerTWC = cfg['minAmpsPerTWC']
 dsmrState = cfg['dsmrState']
+dsmrStateLegacy = config.LEGACY_DSMR_STATE
 dsmrMaxAgeSeconds = cfg['dsmrMaxAgeSeconds']
 failSafeAmps = cfg['failSafeAmps']
 minBudgetAmps = cfg['minBudgetAmps']
@@ -372,17 +373,32 @@ def background_tasks_thread():
         # in the queue are done.
         backgroundTasksQueue.task_done()
 
+def dsmr_state_path():
+    # Laur3ns: the meter reader may still write the old path (in
+    # /home/pi/private). Use whichever of the two files is newer.
+    best, bestTime = dsmrState, -1
+    for path in (dsmrState, dsmrStateLegacy):
+        try:
+            t = os.path.getmtime(path)
+        except OSError:
+            continue
+        if(t > bestTime):
+            best, bestTime = path, t
+    return best
+
+
 def read_dsmr_current_max():
     # Laur3ns: read the highest phase current from the DSMR state file.
     # Returns the current in amps, or None if the data is missing, unreadable,
     # invalid or stale. The caller must then use failSafeAmps.
     global dsmrState, dsmrMaxAgeSeconds
 
+    path = dsmr_state_path()
     state = None
     for attempt in range(3):
         try:
-            age = time.time() - os.path.getmtime(dsmrState)
-            with open(dsmrState, 'r') as infile:
+            age = time.time() - os.path.getmtime(path)
+            with open(path, 'r') as infile:
                 state = json.load(infile)
             break
         except Exception as e:
@@ -390,23 +406,23 @@ def read_dsmr_current_max():
             time.sleep(0.5)
 
     if(state is None):
-        log_throttled('meter', time_now() + ": ERROR: Cannot read {}: {}".format(dsmrState, lastError))
+        log_throttled('meter', time_now() + ": ERROR: Cannot read {}: {}".format(path, lastError))
         return None
 
     if(age > dsmrMaxAgeSeconds):
         log_throttled('meter', time_now() + ": ERROR: {} is stale ({:.0f}s old, limit {}s)".format(
-              dsmrState, age, dsmrMaxAgeSeconds))
+              path, age, dsmrMaxAgeSeconds))
         return None
 
     try:
         current_max = float(state['state']['current_max'])
     except (KeyError, TypeError, ValueError) as e:
-        log_throttled('meter', time_now() + ": ERROR: No valid state.current_max in {}: {}".format(dsmrState, e))
+        log_throttled('meter', time_now() + ": ERROR: No valid state.current_max in {}: {}".format(path, e))
         return None
 
     # Negative values mean export (home battery or solar), which is valid.
     if(math.isnan(current_max) or current_max < -100 or current_max > 200):
-        log_throttled('meter', time_now() + ": ERROR: Invalid current_max {} in {}".format(current_max, dsmrState))
+        log_throttled('meter', time_now() + ": ERROR: Invalid current_max {} in {}".format(current_max, path))
         return None
 
     return current_max

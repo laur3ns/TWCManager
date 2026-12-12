@@ -79,6 +79,21 @@ deploy() {
             changed=1
         fi
     done
+    # /run/twc (RAM, owner pi) for the DSMR meter state; kept at logout.
+    if ! cmp -s "$APP_DIR/twc-tmpfiles.conf" /etc/tmpfiles.d/twc.conf; then
+        sudo install -D -m 644 "$APP_DIR/twc-tmpfiles.conf" /etc/tmpfiles.d/twc.conf || return 1
+        sudo systemd-tmpfiles --create /etc/tmpfiles.d/twc.conf || return 1
+        log "Installed /etc/tmpfiles.d/twc.conf (/run/twc)."
+    fi
+    # Settings folder on disk. Copy files from the old folder if only there.
+    mkdir -p -m 700 /home/pi/.config/twcmanager
+    local f
+    for f in twcmanager.json twc-alert.conf; do
+        if [ ! -e "/home/pi/.config/twcmanager/$f" ] && [ -e "/home/pi/private/$f" ]; then
+            cp -p "/home/pi/private/$f" "/home/pi/.config/twcmanager/$f" && log "Copied $f to /home/pi/.config/twcmanager."
+        fi
+    done
+
     # logind: keep the IPC queues of user pi after logout (see twc-logind.conf).
     if ! cmp -s "$APP_DIR/twc-logind.conf" /etc/systemd/logind.conf.d/twc.conf; then
         sudo install -D -m 644 "$APP_DIR/twc-logind.conf" /etc/systemd/logind.conf.d/twc.conf || return 1

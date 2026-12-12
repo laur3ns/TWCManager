@@ -6,7 +6,12 @@
 $twcScriptDir = "/home/pi/scripts/twc/";
 
 // DSMR meter state file (written by the meter reader every second).
-$dsmrStateFile = "/home/pi/private/dsmr_state.json";
+// The meter reader may still write the old path: use the newer file.
+$dsmrStateFile = "/run/twc/dsmr_state.json";
+$dsmrStateLegacy = "/home/pi/private/dsmr_state.json";
+if (@filemtime($dsmrStateLegacy) > (int)@filemtime($dsmrStateFile)) {
+    $dsmrStateFile = $dsmrStateLegacy;
+}
 
 // Display names for the chargers, by TWC ID. Chargers are shown in this
 // order. Unknown IDs are shown as "Charger <ID>".

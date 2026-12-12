@@ -5,8 +5,10 @@ code change, put only that key in the override file (JSON), for example:
 
     {"debugLevel": 2}
 
-Override file: /home/pi/private/twcmanager.json (or the path in the
-environment variable TWC_CONFIG). Auto-update never changes this file.
+Override file: /home/pi/.config/twcmanager/twcmanager.json (or the path in
+the environment variable TWC_CONFIG). If that file does not exist, the old
+path /home/pi/private/twcmanager.json is read. Auto-update never changes
+this file.
 
 Each value is checked against its type and range. An unknown key or a bad
 value is reported and the default is used, so one bad line does not stop
@@ -15,7 +17,27 @@ charging.
 import json
 import os
 
-CONFIG_FILE = os.environ.get('TWC_CONFIG', '/home/pi/private/twcmanager.json')
+# Settings and secrets on disk. /home/pi/private was a link to
+# /run/user/1000, which systemd deletes at logout of pi and at reboot.
+CONFIG_DIR = '/home/pi/.config/twcmanager'
+LEGACY_DIR = '/home/pi/private'
+# Meter state, written every second: in RAM, made at boot by
+# /etc/tmpfiles.d/twc.conf, kept at logout.
+DSMR_STATE = '/run/twc/dsmr_state.json'
+LEGACY_DSMR_STATE = LEGACY_DIR + '/dsmr_state.json'
+
+
+def find_file(name):
+    """Return the path of a file in CONFIG_DIR, or in LEGACY_DIR if it is
+    only there."""
+    path = os.path.join(CONFIG_DIR, name)
+    legacy = os.path.join(LEGACY_DIR, name)
+    if not os.path.exists(path) and os.path.exists(legacy):
+        return legacy
+    return path
+
+
+CONFIG_FILE = os.environ.get('TWC_CONFIG') or find_file('twcmanager.json')
 
 # name: (default, type, minimum, maximum, description)
 SETTINGS = {
@@ -27,8 +49,9 @@ SETTINGS = {
     'wiringMaxAmpsPerTWC': (25, int, 6, 32, 'Most current for one TWC (A).'),
     'mainFuseAmps': (25, int, 6, 100, 'Rating of the main grid connection, per phase (A).'),
     'minAmpsPerTWC': (0, int, 0, 32, 'Lowest current offered to a charging TWC (A).'),
-    'dsmrState': ('/home/pi/private/dsmr_state.json', str, None, None,
-                  'DSMR meter state file (JSON, key state.current_max).'),
+    'dsmrState': (DSMR_STATE, str, None, None,
+                  'DSMR meter state file (JSON, key state.current_max). The old '
+                  'path ' + LEGACY_DSMR_STATE + ' is used if it is newer.'),
     'dsmrMaxAgeSeconds': (10, int, 2, 300, 'Meter data older than this is stale (s).'),
     'failSafeAmps': (6, int, 0, 32, 'Limit for all TWCs when meter data is missing, invalid or stale (A).'),
     'minBudgetAmps': (0, int, 0, 32, 'Lowest budget with valid meter data. 0 = pause charging, 6 = never pause (A).'),
