@@ -253,6 +253,11 @@ failSafeAmps = 6
 # 0 = when less than 6A is available, offer 0A and pause charging.
 minBudgetAmps = 0
 
+# Laur3ns: most current offered to a TWC with no car drawing current. Some
+# cars check the offered current when they plan a charge, so 16A (11kW on
+# three phases) is used. Always limited by the available budget.
+idleOfferAmps = 16
+
 # Laur3ns: the Tesla car API (owner-api password login) no longer works and is
 # not used. When False, TWCManager never contacts the Tesla API.
 carApiEnabled = False
@@ -2116,13 +2121,15 @@ class TWCSlave:
         if(desiredAmpsOffered > fairShareAmps):
             desiredAmpsOffered = fairShareAmps
 
-        # Laur3ns: a TWC with no car drawing current gets only the minimum
-        # (6A). Without this, every idle TWC is offered the full budget, so
-        # two cars that start at the same time can draw up to twice the
-        # budget. When the car draws current, the TWC counts as charging and
-        # gets its full share at the next heartbeat (about 1-2 s later).
-        if(self.reportedAmpsActual < 1.0 and desiredAmpsOffered > self.minAmpsTWCSupports):
-            desiredAmpsOffered = self.minAmpsTWCSupports
+        # Laur3ns: a TWC with no car drawing current gets at most
+        # idleOfferAmps (never less than the TWC minimum). Without this,
+        # every idle TWC is offered the full budget, so two cars that start
+        # at the same time can draw up to twice the budget. When the car
+        # draws current, the TWC counts as charging and gets its full share
+        # at the next heartbeat (about 1-2 s later).
+        idleCap = max(idleOfferAmps, self.minAmpsTWCSupports)
+        if(self.reportedAmpsActual < 1.0 and desiredAmpsOffered > idleCap):
+            desiredAmpsOffered = idleCap
 
         if(debugLevel >= 10):
             print("desiredAmpsOffered reduced from " + str(maxAmpsToDivideAmongSlaves)
