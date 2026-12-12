@@ -113,14 +113,12 @@ import queue
 import random
 import math
 import struct
-import sys
 import traceback
 import sysv_ipc
 import json
 import os
 from datetime import datetime
 import threading
-from math import sin, cos, sqrt, atan2, pi
 
 
 ##########################
@@ -203,40 +201,6 @@ wiringMaxAmpsPerTWC = 25
 # Nicer82: set to 0 to start charing as soon as there is any surplus energy
 minAmpsPerTWC = 0
 
-# When you have more than one vehicle associated with the Tesla car API and
-# onlyChargeMultiCarsAtHome = True, cars will only be controlled by the API when
-# parked at home. For example, when one vehicle is plugged in at home and
-# another is plugged in at a remote location and you've set TWCManager to stop
-# charging at the current time, only the one plugged in at home will be stopped
-# from charging using the car API.
-# Unfortunately, bugs in the car GPS system may cause a car to not be reported
-# as at home even if it is, in which case the car might not be charged when you
-# expect it to be. If you encounter that problem with multiple vehicles, you can
-# set onlyChargeMultiCarsAtHome = False, but you may encounter the problem of
-# a car not at home being stopped from charging by the API.
-onlyChargeMultiCarsAtHome = False
-
-# Nicer82: option to always check for location before sending start/stop charge
-# instructions to the car, independent from onlyChargeMultiCarsAtHome var or how
-# many cars you have
-alwaysOnlyChargeAtHome = False
-
-# After determining how much green energy is available for charging, we add
-# greenEnergyAmpsOffset to the value. This is most often given a negative value
-# equal to the average amount of power consumed by everything other than car
-# charging. For example, if your house uses an average of 2.8A to power
-# computers, lights, etc while you expect the car to be charging, set
-# greenEnergyAmpsOffset = -2.8.
-#
-# If you have solar panels, look at your utility meter while your car charges.
-# If it says you're using 0.67kW, that means you should set
-# greenEnergyAmpsOffset = -0.67kW * 1000 / 240V = -2.79A assuming you're on the
-# North American 240V grid. In other words, during car charging, you want your
-# utility meter to show a value close to 0kW meaning no energy is being sent to
-# or from the grid.
-# Nicer82: I don't use greenEnergyAmpsOffset because we look at the actual home consumption from EnergyMonitor.
-greenEnergyAmpsOffset = 0
-
 # Laur3ns: Read DSMR info from json
 dsmrState = '/home/pi/private/dsmr_state.json'
 
@@ -262,10 +226,6 @@ idleOfferAmps = 16
 # TWC gets a higher step. This keeps the pilot signal stable for parked cars.
 idleOfferSteps = [6, 10, 16]
 idleIncreaseDelaySeconds = 300
-
-# Laur3ns: the Tesla car API (owner-api password login) no longer works and is
-# not used. When False, TWCManager never contacts the Tesla API.
-carApiEnabled = False
 
 # Choose how much debugging info to output.
 # 0 is no output other than errors.
@@ -347,148 +307,25 @@ def time_now():
     return(datetime.now().strftime("%H:%M:%S" + (
         ".%f" if displayMilliseconds else "")))
 
-def hex_str(s:str):
-    return " ".join("{:02X}".format(ord(c)) for c in s)
-
 def hex_str(ba:bytearray):
     return " ".join("{:02X}".format(c) for c in ba)
 
-def run_process(cmd):
-    result = None
-    try:
-        result = subprocess.check_output(cmd, shell=True)
-    except subprocess.CalledProcessError:
-        # We reach this point if the process returns a non-zero exit code.
-        result = b''
-
-    return result
-
-
 def load_settings():
-    global debugLevel, settingsFileName, nonScheduledAmpsMax, scheduledAmpsMax, \
-           scheduledAmpsStartHour, scheduledAmpsEndHour, \
-           scheduledAmpsDaysBitmap, hourResumeTrackGreenEnergy, kWhDelivered, \
-           carApiBearerToken, carApiRefreshToken, carApiTokenExpireTime, \
-           homeLat, homeLon
+    # Laur3ns: the settings file only keeps kWhDelivered (fake slave mode).
+    global kWhDelivered
 
     try:
-        fh = open(settingsFileName, 'r')
-
-        for line in fh:
-            m = re.search(r'^\s*nonScheduledAmpsMax\s*=\s*([-0-9.]+)', line, re.MULTILINE)
-            if(m):
-                nonScheduledAmpsMax = int(m.group(1))
-                if(debugLevel >= 10):
-                    print("load_settings: nonScheduledAmpsMax set to " + str(nonScheduledAmpsMax))
-                continue
-
-            m = re.search(r'^\s*scheduledAmpsMax\s*=\s*([-0-9.]+)', line, re.MULTILINE)
-            if(m):
-                scheduledAmpsMax = int(m.group(1))
-                if(debugLevel >= 10):
-                    print("load_settings: scheduledAmpsMax set to " + str(scheduledAmpsMax))
-                continue
-
-            m = re.search(r'^\s*scheduledAmpsStartHour\s*=\s*([-0-9.]+)', line, re.MULTILINE)
-            if(m):
-                scheduledAmpsStartHour = float(m.group(1))
-                if(debugLevel >= 10):
-                    print("load_settings: scheduledAmpsStartHour set to " + str(scheduledAmpsStartHour))
-                continue
-
-            m = re.search(r'^\s*scheduledAmpsEndHour\s*=\s*([-0-9.]+)', line, re.MULTILINE)
-            if(m):
-                scheduledAmpsEndHour = float(m.group(1))
-                if(debugLevel >= 10):
-                    print("load_settings: scheduledAmpsEndHour set to " + str(scheduledAmpsEndHour))
-                continue
-
-            m = re.search(r'^\s*scheduledAmpsDaysBitmap\s*=\s*([-0-9.]+)', line, re.MULTILINE)
-            if(m):
-                scheduledAmpsDaysBitmap = int(m.group(1))
-                if(debugLevel >= 10):
-                    print("load_settings: scheduledAmpsDaysBitmap set to " + str(scheduledAmpsDaysBitmap))
-                continue
-
-            m = re.search(r'^\s*hourResumeTrackGreenEnergy\s*=\s*([-0-9.]+)', line, re.MULTILINE)
-            if(m):
-                hourResumeTrackGreenEnergy = float(m.group(1))
-                if(debugLevel >= 10):
-                    print("load_settings: hourResumeTrackGreenEnergy set to " + str(hourResumeTrackGreenEnergy))
-                continue
-
-            m = re.search(r'^\s*kWhDelivered\s*=\s*([-0-9.]+)', line, re.MULTILINE)
-            if(m):
-                kWhDelivered = float(m.group(1))
-                if(debugLevel >= 10):
-                    print("load_settings: kWhDelivered set to " + str(kWhDelivered))
-                continue
-
-            m = re.search(r'^\s*carApiBearerToken\s*=\s*(.+)', line, re.MULTILINE)
-            if(m):
-                carApiBearerToken = m.group(1)
-                if(debugLevel >= 10):
-                    print("load_settings: carApiBearerToken set to " + str(carApiBearerToken))
-                continue
-
-            m = re.search(r'^\s*carApiRefreshToken\s*=\s*(.+)', line, re.MULTILINE)
-            if(m):
-                carApiRefreshToken = m.group(1)
-                if(debugLevel >= 10):
-                    print("load_settings: carApiRefreshToken set to " + str(carApiRefreshToken))
-                continue
-
-            m = re.search(r'^\s*carApiTokenExpireTime\s*=\s*(.+)', line, re.MULTILINE)
-            if(m):
-                carApiTokenExpireTime = float(m.group(1))
-                if(debugLevel >= 10):
-                    print("load_settings: carApiTokenExpireTime set to " + str(carApiTokenExpireTime))
-                continue
-
-            m = re.search(r'^\s*homeLat\s*=\s*(.+)', line, re.MULTILINE)
-            if(m):
-                homeLat = float(m.group(1))
-                if(debugLevel >= 10):
-                    print("load_settings: homeLat set to " + str(homeLat))
-                continue
-
-            m = re.search(r'^\s*homeLon\s*=\s*(.+)', line, re.MULTILINE)
-            if(m):
-                homeLon = float(m.group(1))
-                if(debugLevel >= 10):
-                    print("load_settings: homeLon set to " + str(homeLon))
-                continue
-
-            print(time_now() + ": load_settings: Unknown setting " + line)
-
-        fh.close()
-
+        with open(settingsFileName, 'r') as fh:
+            for line in fh:
+                m = re.search(r'^\s*kWhDelivered\s*=\s*([-0-9.]+)', line)
+                if(m):
+                    kWhDelivered = float(m.group(1))
     except FileNotFoundError:
         pass
 
 def save_settings():
-    global debugLevel, settingsFileName, nonScheduledAmpsMax, scheduledAmpsMax, \
-           scheduledAmpsStartHour, scheduledAmpsEndHour, \
-           scheduledAmpsDaysBitmap, hourResumeTrackGreenEnergy, kWhDelivered, \
-           carApiBearerToken, carApiRefreshToken, carApiTokenExpireTime, \
-           homeLat, homeLon
-
-    fh = open(settingsFileName, 'w')
-    fh.write('nonScheduledAmpsMax=' + str(nonScheduledAmpsMax) +
-            '\nscheduledAmpsMax=' + str(scheduledAmpsMax) +
-            '\nscheduledAmpsStartHour=' + str(scheduledAmpsStartHour) +
-            '\nscheduledAmpsEndHour=' + str(scheduledAmpsEndHour) +
-            '\nscheduledAmpsDaysBitmap=' + str(scheduledAmpsDaysBitmap) +
-            '\nhourResumeTrackGreenEnergy=' + str(hourResumeTrackGreenEnergy) +
-            '\nkWhDelivered=' + str(kWhDelivered) +
-            '\ncarApiBearerToken=' + str(carApiBearerToken) +
-            '\ncarApiRefreshToken=' + str(carApiRefreshToken) +
-            '\ncarApiTokenExpireTime=' + str(int(carApiTokenExpireTime)) +
-            '\nhomeLat=' + str(homeLat) +
-            '\nhomeLon=' + str(homeLon)
-            )
-
-    fh.close()
+    with open(settingsFileName, 'w') as fh:
+        fh.write('kWhDelivered=' + str(kWhDelivered) + '\n')
 
 def trim_pad(s:bytearray, makeLen):
     # Trim or pad s with zeros so that it's makeLen length.
@@ -738,562 +575,6 @@ def total_amps_actual_all_twcs():
     return totalAmps
 
 
-def car_api_available(email = None, password = None, charge = None):
-    global debugLevel, carApiLastErrorTime, carApiErrorRetryMins, \
-           carApiTransientErrors, carApiBearerToken, carApiRefreshToken, \
-           carApiTokenExpireTime, carApiVehicles
-
-    now = time.time()
-    apiResponseDict = {}  
-    if(now - carApiLastErrorTime < carApiErrorRetryMins*60):
-        # It's been under carApiErrorRetryMins minutes since the car API
-        # generated an error. To keep strain off Tesla's API servers, wait
-        # carApiErrorRetryMins mins till we try again. This delay could be
-        # reduced if you feel the need. It's mostly here to deal with unexpected
-        # errors that are hopefully transient.
-        # https://teslamotorsclub.com/tmc/threads/model-s-rest-api.13410/page-114#post-2732052
-        # says he tested hammering the servers with requests as fast as possible
-        # and was automatically blacklisted after 2 minutes. Waiting 30 mins was
-        # enough to clear the blacklist. So at this point it seems Tesla has
-        # accepted that third party apps use the API and deals with bad behavior
-        # automatically.
-        if(debugLevel >= 11):
-            print(time_now() + ': Car API disabled for ' +
-                  str(int(carApiErrorRetryMins*60 - (now - carApiLastErrorTime))) +
-                  ' more seconds due to recent error.')
-        return False   
-    # Tesla car API info comes from https://timdorr.docs.apiary.io/
-    if(carApiBearerToken == '' or carApiTokenExpireTime - now < 30*24*60*60):
-        cmd = None
-        apiResponse = b''   
-        # If we don't have a bearer token or our refresh token will expire in
-        # under 30 days, get a new bearer token.  Refresh tokens expire in 45
-        # days when first issued, so we'll get a new token every 15 days.
-        if(carApiRefreshToken != ''):
-            cmd = 'curl -s -m 60 -X POST -H "accept: application/json" -H "Content-Type: application/json" -d \'' + \
-                  json.dumps({'grant_type': 'refresh_token', \
-                              'client_id': '81527cff06843c8634fdc09e8ac0abefb46ac849f38fe1e431c2ef2106796384', \
-                              'client_secret': 'c7257eb71a564034f9419ee651c7d0e5f7aa6bfbd18bafb5c5c033b093bb2fa3', \
-                              'refresh_token': carApiRefreshToken }) + \
-                  '\' "https://owner-api.teslamotors.com/oauth/token"'
-        elif(email != None and password != None):
-            cmd = 'curl -s -m 60 -X POST -H "accept: application/json" -H "Content-Type: application/json" -d \'' + \
-                  json.dumps({'grant_type': 'password', \
-                              'client_id': '81527cff06843c8634fdc09e8ac0abefb46ac849f38fe1e431c2ef2106796384', \
-                              'client_secret': 'c7257eb71a564034f9419ee651c7d0e5f7aa6bfbd18bafb5c5c033b093bb2fa3', \
-                              'email': email, 'password': password }) + \
-                  '\' "https://owner-api.teslamotors.com/oauth/token"'
-
-        if(cmd != None):
-            if(debugLevel >= 2):
-                # Hide car password in output
-                cmdRedacted = re.sub(r'("password": )"[^"]+"', r'\1[HIDDEN]', cmd)
-                print(time_now() + ': Car API cmd', cmdRedacted)
-            apiResponse = run_process(cmd)
-            # Example response:
-            # b'{"access_token":"4720d5f980c9969b0ca77ab39399b9103adb63ee832014fe299684201929380","token_type":"bearer","expires_in":3888000,"refresh_token":"110dd4455437ed351649391a3425b411755a213aa815171a2c6bfea8cc1253ae","created_at":1525232970}'
-
-        try:
-            apiResponseDict = json.loads(apiResponse.decode('ascii'))
-        except json.decoder.JSONDecodeError:
-            pass
-
-        try:
-            if(debugLevel >= 4):
-                print(time_now() + ': Car API auth response', apiResponseDict, '\n')
-            carApiBearerToken = apiResponseDict['access_token']
-            carApiRefreshToken = apiResponseDict['refresh_token']
-            carApiTokenExpireTime = now + apiResponseDict['expires_in']
-        except KeyError:
-            print(time_now() + ": ERROR: Can't access Tesla car via API.  Please log in again via web interface.")
-            carApiLastErrorTime = now
-            # Instead of just setting carApiLastErrorTime, erase tokens to
-            # prevent further authorization attempts until user enters password
-            # on web interface. I feel this is safer than trying to log in every
-            # ten minutes with a bad token because Tesla might decide to block
-            # remote access to your car after too many authorization errors.
-            carApiBearerToken = ''
-            carApiRefreshToken = ''
-
-        save_settings()
-
-    if(carApiBearerToken != ''):
-        if(len(carApiVehicles) < 1):
-            cmd = 'curl -s -m 60 -H "accept: application/json" -H "Authorization:Bearer ' + \
-                  carApiBearerToken + \
-                  '" "https://owner-api.teslamotors.com/api/1/vehicles"'
-            if(debugLevel >= 8):
-                print(time_now() + ': Car API cmd', cmd)
-            try:
-                apiResponseDict = json.loads(run_process(cmd).decode('ascii'))
-            except json.decoder.JSONDecodeError:
-                pass
-
-            try:
-                if(debugLevel >= 4):
-                    print(time_now() + ': Car API vehicle list', apiResponseDict, '\n')
-
-                for i in range(0, apiResponseDict['count']):
-                    carApiVehicles.append(CarApiVehicle(apiResponseDict['response'][i]['id']))
-            except (KeyError, TypeError):
-                # This catches cases like trying to access
-                # apiResponseDict['response'] when 'response' doesn't exist in
-                # apiResponseDict.
-                print(time_now() + ": ERROR: Can't get list of vehicles via Tesla car API.  Will try again in "
-                      + str(carApiErrorRetryMins) + " minutes.")
-                carApiLastErrorTime = now
-                return False
-
-        if(len(carApiVehicles) > 0):
-            # Wake cars if needed
-            needSleep = False
-            for vehicle in carApiVehicles:
-                if(charge == True and vehicle.stopAskingToStartCharging):
-                    if(debugLevel >= 8):
-                        print(time_now() + ": Don't charge vehicle " + str(vehicle.ID)
-                              + " because vehicle.stopAskingToStartCharging == True")
-                    continue
-
-                if(now - vehicle.lastErrorTime < carApiErrorRetryMins*60):
-                    # It's been under carApiErrorRetryMins minutes since the car
-                    # API generated an error on this vehicle. Don't send it more
-                    # commands yet.
-                    if(debugLevel >= 8):
-                        print(time_now() + ": Don't send commands to vehicle " + str(vehicle.ID)
-                              + " because it returned an error in the last "
-                              + str(carApiErrorRetryMins) + " minutes.")
-                    continue
-
-                if(vehicle.ready()):
-                    continue
-
-                if(now - vehicle.lastWakeAttemptTime <= vehicle.delayNextWakeAttempt):
-                    if(debugLevel >= 10):
-                        print(time_now() + ": car_api_available returning False because we are still delaying "
-                              + str(vehicle.delayNextWakeAttempt) + " seconds after the last failed wake attempt.")
-                    return False
-
-                # It's been delayNextWakeAttempt seconds since we last failed to
-                # wake the car, or it's never been woken. Wake it.
-                vehicle.lastWakeAttemptTime = now
-                cmd = 'curl -s -m 60 -X POST -H "accept: application/json" -H "Authorization:Bearer ' + \
-                      carApiBearerToken + \
-                      '" "https://owner-api.teslamotors.com/api/1/vehicles/' + \
-                      str(vehicle.ID) + '/wake_up"'
-                if(debugLevel >= 8):
-                    print(time_now() + ': Car API cmd', cmd)
-
-                try:
-                    apiResponseDict = json.loads(run_process(cmd).decode('ascii'))
-                except json.decoder.JSONDecodeError:
-                    pass
-
-                state = 'error'
-                try:
-                    if(debugLevel >= 4):
-                        print(time_now() + ': Car API wake car response', apiResponseDict, '\n')
-
-                    state = apiResponseDict['response']['state']
-
-                except (KeyError, TypeError):
-                    # This catches unexpected cases like trying to access
-                    # apiResponseDict['response'] when 'response' doesn't exist
-                    # in apiResponseDict.
-                    state = 'error'
-
-                if(state == 'online'):
-                    # With max power saving settings, car will almost always
-                    # report 'asleep' or 'offline' the first time it's sent
-                    # wake_up.  Rarely, it returns 'online' on the first wake_up
-                    # even when the car has not been contacted in a long while.
-                    # I suspect that happens when we happen to query the car
-                    # when it periodically awakens for some reason.
-                    vehicle.firstWakeAttemptTime = 0
-                    vehicle.delayNextWakeAttempt = 0
-                    # Don't alter vehicle.lastWakeAttemptTime because
-                    # vehicle.ready() uses it to return True if the last wake
-                    # was under 2 mins ago.
-                    needSleep = True
-                else:
-                    if(vehicle.firstWakeAttemptTime == 0):
-                        vehicle.firstWakeAttemptTime = now
-
-                    if(state == 'asleep' or state == 'waking'):
-                        if(now - vehicle.firstWakeAttemptTime <= 10*60):
-                            # http://visibletesla.com has a 'force wakeup' mode
-                            # that sends wake_up messages once every 5 seconds
-                            # 15 times. This generally manages to wake my car if
-                            # it's returning 'asleep' state, but I don't think
-                            # there is any reason for 5 seconds and 15 attempts.
-                            # The car did wake in two tests with that timing,
-                            # but on the third test, it had not entered online
-                            # mode by the 15th wake_up and took another 10+
-                            # seconds to come online. In general, I hear relays
-                            # in the car clicking a few seconds after the first
-                            # wake_up but the car does not enter 'waking' or
-                            # 'online' state for a random period of time. I've
-                            # seen it take over one minute, 20 sec.
-                            #
-                            # I interpret this to mean a car in 'asleep' mode is
-                            # still receiving car API messages and will start
-                            # to wake after the first wake_up, but it may take
-                            # awhile to finish waking up. Therefore, we try
-                            # waking every 30 seconds for the first 10 mins.
-                            vehicle.delayNextWakeAttempt = 30;
-                        elif(now - vehicle.firstWakeAttemptTime <= 70*60):
-                            # Cars in 'asleep' state should wake within a
-                            # couple minutes in my experience, so we should
-                            # never reach this point. If we do, try every 5
-                            # minutes for the next hour.
-                            vehicle.delayNextWakeAttempt = 5*60;
-                        else:
-                            # Car hasn't woken for an hour and 10 mins. Try
-                            # again in 15 minutes. We'll show an error about
-                            # reaching this point later.
-                            vehicle.delayNextWakeAttempt = 15*60;
-                    elif(state == 'offline'):
-                        if(now - vehicle.firstWakeAttemptTime <= 31*60):
-                            # A car in offline state is presumably not connected
-                            # wirelessly so our wake_up command will not reach
-                            # it. Instead, the car wakes itself every 20-30
-                            # minutes and waits some period of time for a
-                            # message, then goes back to sleep. I'm not sure
-                            # what the period of time is, so I tried sending
-                            # wake_up every 55 seconds for 16 minutes but the
-                            # car failed to wake.
-                            # Next I tried once every 25 seconds for 31 mins.
-                            # This worked after 19.5 and 19.75 minutes in 2
-                            # tests but I can't be sure the car stays awake for
-                            # 30secs or if I just happened to send a command
-                            # during a shorter period of wakefulness.
-                            vehicle.delayNextWakeAttempt = 25;
-
-                            # I've run tests sending wake_up every 10-30 mins to
-                            # a car in offline state and it will go hours
-                            # without waking unless you're lucky enough to hit
-                            # it in the brief time it's waiting for wireless
-                            # commands. I assume cars only enter offline state
-                            # when set to max power saving mode, and even then,
-                            # they don't always enter the state even after 8
-                            # hours of no API contact or other interaction. I've
-                            # seen it remain in 'asleep' state when contacted
-                            # after 16.5 hours, but I also think I've seen it in
-                            # offline state after less than 16 hours, so I'm not
-                            # sure what the rules are or if maybe Tesla contacts
-                            # the car periodically which resets the offline
-                            # countdown.
-                            #
-                            # I've also seen it enter 'offline' state a few
-                            # minutes after finishing charging, then go 'online'
-                            # on the third retry every 55 seconds.  I suspect
-                            # that might be a case of the car briefly losing
-                            # wireless connection rather than actually going
-                            # into a deep sleep.
-                            # 'offline' may happen almost immediately if you
-                            # don't have the charger plugged in.
-                    else:
-                        # Handle 'error' state.
-                        if(now - vehicle.firstWakeAttemptTime <= 60*60):
-                            # We've tried to wake the car for less than an
-                            # hour.
-                            foundKnownError = False
-                            if('error' in apiResponseDict):
-                                error = apiResponseDict['error']
-                                for knownError in carApiTransientErrors:
-                                    if(knownError == error[0:len(knownError)]):
-                                        foundKnownError = True
-                                        break
-
-                            if(foundKnownError):
-                                # I see these errors often enough that I think
-                                # it's worth re-trying in 1 minute rather than
-                                # waiting 5 minutes for retry in the standard
-                                # error handler.
-                                vehicle.delayNextWakeAttempt = 60;
-                            else:
-                                # We're in an unexpected state. This could be caused
-                                # by the API servers being down, car being out of
-                                # range, or by something I can't anticipate. Try
-                                # waking the car every 5 mins.
-                                vehicle.delayNextWakeAttempt = 5*60;
-                        else:
-                            # Car hasn't woken for over an hour. Try again
-                            # in 15 minutes. We'll show an error about this
-                            # later.
-                            vehicle.delayNextWakeAttempt = 15*60;
-
-                    if(debugLevel >= 1):
-                        if(state == 'error'):
-                            print(time_now() + ": Car API wake car failed with unknown response.  " \
-                                "Will try again in "
-                                + str(vehicle.delayNextWakeAttempt) + " seconds.")
-                        else:
-                            print(time_now() + ": Car API wake car failed.  State remains: '"
-                                + state + "'.  Will try again in "
-                                + str(vehicle.delayNextWakeAttempt) + " seconds.")
-
-                if(vehicle.firstWakeAttemptTime > 0
-                   and now - vehicle.firstWakeAttemptTime > 60*60):
-                    # It should never take over an hour to wake a car.  If it
-                    # does, ask user to report an error.
-                    print(time_now() + ": ERROR: We have failed to wake a car from '"
-                        + state + "' state for %.1f hours.\n" \
-                          "Please private message user CDragon at " \
-                          "http://teslamotorsclub.com with a copy of this error. " \
-                          "Also include this: %s" % (
-                          ((now - vehicle.firstWakeAttemptTime) / 60 / 60),
-                          str(apiResponseDict)))
-
-    if(now - carApiLastErrorTime < carApiErrorRetryMins*60 or carApiBearerToken == ''):
-        if(debugLevel >= 8):
-            print(time_now() + ": car_api_available returning False because of recent carApiLasterrorTime "
-                + str(now - carApiLastErrorTime) + " or empty carApiBearerToken '"
-                + carApiBearerToken + "'")
-        return False
-
-    if(debugLevel >= 8):
-        # We return True to indicate there was no error that prevents running
-        # car API commands and that we successfully got a list of vehicles.
-        # True does not indicate that any vehicle is actually awake and ready
-        # for commands.
-        print(time_now() + ": car_api_available returning True")
-
-    if(needSleep):
-        # If you send charge_start/stop less than 1 second after calling
-        # update_location(), the charge command usually returns:
-        #   {'response': {'result': False, 'reason': 'could_not_wake_buses'}}
-        # I'm not sure if the same problem exists when sending commands too
-        # quickly after we send wake_up.  I haven't seen a problem sending a
-        # command immediately, but it seems safest to sleep 5 seconds after
-        # waking before sending a command.
-        time.sleep(5);
-
-    return True
-
-def deg2rad(deg):
-    return deg * pi/180.0
-
-def car_api_charge(charge):
-    # Do not call this function directly.  Call by using background thread:
-    # queue_background_task({'cmd':'charge', 'charge':<True/False>})
-    global debugLevel, carApiLastErrorTime, carApiErrorRetryMins, \
-           carApiTransientErrors, carApiVehicles, carApiLastStartOrStopChargeTime, \
-           homeLat, homeLon, onlyChargeMultiCarsAtHome
-
-    now = time.time()
-    apiResponseDict = {}
-    if(not charge):
-        # Whenever we are going to tell vehicles to stop charging, set
-        # vehicle.stopAskingToStartCharging = False on all vehicles.
-        for vehicle in carApiVehicles:
-            vehicle.stopAskingToStartCharging = False
-
-    if(now - carApiLastStartOrStopChargeTime < 60):
-        # Don't start or stop more often than once a minute
-        if(debugLevel >= 8):
-            print(time_now() + ': car_api_charge return because under 60 sec since last carApiLastStartOrStopChargeTime')
-        return 'error'
-
-    if(car_api_available(charge = charge) == False):
-        if(debugLevel >= 8):
-            print(time_now() + ': car_api_charge return because car_api_available() == False')
-        return 'error'
-
-    startOrStop = 'start' if charge else 'stop'
-    result = 'success'
-
-    for vehicle in carApiVehicles:
-        if(charge and vehicle.stopAskingToStartCharging):
-            if(debugLevel >= 8):
-                print(time_now() + ": Don't charge vehicle " + str(vehicle.ID)
-                      + " because vehicle.stopAskingToStartCharging == True")
-            continue
-
-        if(vehicle.ready() == False):
-            continue
-
-        # Only update carApiLastStartOrStopChargeTime if car_api_available() managed
-        # to wake cars.  Setting this prevents any command below from being sent
-        # more than once per minute.
-        carApiLastStartOrStopChargeTime = now
-
-        if(alwaysOnlyChargeAtHome or (onlyChargeMultiCarsAtHome and len(carApiVehicles) > 1)):
-            # When multiple cars are enrolled in the car API, only start/stop
-            # charging cars parked at home.
-
-            if(vehicle.update_location() == False):
-                result = 'error'
-                continue
-
-            if(homeLat == 10000):
-                if(debugLevel >= 1):
-                    print(time_now() + ": Home location for vehicles has never been set.  " +
-                        "We'll assume home is where we found the first vehicle currently parked.  " +
-                        "Home set to lat=" + str(vehicle.lat) + ", lon=" +
-                        str(vehicle.lon))
-                homeLat = vehicle.lat
-                homeLon = vehicle.lon
-                save_settings()
-            # Nicer82: Implemented accurate distance calculation using the ‘Haversine’ formula.
-            # The problem with the implementation from cdragon is that if the vehicle is on 
-            # the same lat or long by accident, it will still get reached, which is wrong.
-            # Calculating the distance between the two points is the accurate way.
-            # Set the distance tolerance to 500m in my case.
-            
-            earthDiameter = 6371.0 # Earth diameter in km. Change to 20902231.0 to switch to feet, but also change distanceTolerance in that case to feet.
-            distanceTolerance = 0.5 # Distance tolerated between home and vehicle in km.
-
-            dLat = deg2rad(vehicle.lat-homeLat);  
-            dLon = deg2rad(vehicle.lon-homeLon); 
-
-            a = sin(dLat/2) * sin(dLat/2) + cos(deg2rad(homeLat)) * cos(deg2rad(vehicle.lat)) * sin(dLon/2) * sin(dLon/2)
-            c = 2 * atan2(sqrt(a), sqrt(1-a)); 
-            distance = earthDiameter * c
-            
-            if(distance <= distanceTolerance):
-                if(debugLevel >= 1):
-                    print(time_now() + ': Vehicle ID ' + str(vehicle.ID) +
-                          ' is concidered at home: only ' + str(distance*1000.0) + ' meter away.')
-            else:
-                # Vehicle is not at home, so don't change its charge state.
-                if(debugLevel >= 1):
-                    print(time_now() + ': Vehicle ID ' + str(vehicle.ID) +
-                          ' is not at home: ' + str(distance) + ' km away.')
-                continue
-
-            # If you send charge_start/stop less than 1 second after calling
-            # update_location(), the charge command usually returns:
-            #   {'response': {'result': False, 'reason': 'could_not_wake_buses'}}
-            # Waiting 2 seconds seems to consistently avoid the error, but let's
-            # wait 5 seconds in case of hardware differences between cars.
-            time.sleep(5)
-
-        cmd = 'curl -s -m 60 -X POST -H "accept: application/json" -H "Authorization:Bearer ' + \
-              carApiBearerToken + \
-              '" "https://owner-api.teslamotors.com/api/1/vehicles/' + \
-            str(vehicle.ID) + '/command/charge_' + startOrStop + '"'
-
-        # Retry up to 3 times on certain errors.
-        for retryCount in range(0, 3):
-            if(debugLevel >= 8):
-                print(time_now() + ': Car API cmd', cmd)
-
-            try:
-                apiResponseDict = json.loads(run_process(cmd).decode('ascii'))
-            except json.decoder.JSONDecodeError:
-                pass
-
-            try:
-                if(debugLevel >= 4):
-                    print(time_now() + ': Car API ' + startOrStop + \
-                          ' charge response', apiResponseDict, '\n')
-                # Responses I've seen in apiResponseDict:
-                # Car is done charging:
-                #   {'response': {'result': False, 'reason': 'complete'}}
-                # Car wants to charge but may not actually be charging. Oddly, this
-                # is the state reported when car is not plugged in to a charger!
-                # It's also reported when plugged in but charger is not offering
-                # power or even when the car is in an error state and refuses to
-                # charge.
-                #   {'response': {'result': False, 'reason': 'charging'}}
-                # Car not reachable:
-                #   {'response': None, 'error_description': '', 'error': 'vehicle unavailable: {:error=>"vehicle unavailable:"}'}
-                # This weird error seems to happen randomly and re-trying a few
-                # seconds later often succeeds:
-                #   {'response': {'result': False, 'reason': 'could_not_wake_buses'}}
-                # I've seen this a few times on wake_up, charge_start, and drive_state:
-                #   {'error': 'upstream internal error', 'response': None, 'error_description': ''}
-                # I've seen this once on wake_up:
-                #   {'error': 'operation_timedout for txid `4853e3ad74de12733f8cc957c9f60040`}', 'response': None, 'error_description': ''}
-                # Start or stop charging success:
-                #   {'response': {'result': True, 'reason': ''}}
-                if(apiResponseDict['response'] == None):
-                    if('error' in apiResponseDict):
-                        foundKnownError = False
-                        error = apiResponseDict['error']
-                        for knownError in carApiTransientErrors:
-                            if(knownError == error[0:len(knownError)]):
-                                # I see these errors often enough that I think
-                                # it's worth re-trying in 1 minute rather than
-                                # waiting carApiErrorRetryMins minutes for retry
-                                # in the standard error handler.
-                                if(debugLevel >= 1):
-                                    print(time_now() + ": Car API returned '"
-                                          + error
-                                          + "' when trying to start charging.  Try again in 1 minute.")
-                                time.sleep(60)
-                                foundKnownError = True
-                                break
-                        if(foundKnownError):
-                            continue
-
-                    # This generally indicates a significant error like 'vehicle
-                    # unavailable', but it's not something I think the caller can do
-                    # anything about, so return generic 'error'.
-                    result = 'error'
-                    # Don't send another command to this vehicle for
-                    # carApiErrorRetryMins mins.
-                    vehicle.lastErrorTime = now
-                elif(apiResponseDict['response']['result'] == False):
-                    if(charge):
-                        reason = apiResponseDict['response']['reason']
-                        if(reason == 'complete' or reason == 'charging'):
-                            # We asked the car to charge, but it responded that
-                            # it can't, either because it's reached target
-                            # charge state (reason == 'complete'), or it's
-                            # already trying to charge (reason == 'charging').
-                            # In these cases, it won't help to keep asking it to
-                            # charge, so set vehicle.stopAskingToStartCharging =
-                            # True.
-                            #
-                            # Remember, this only means at least one car in the
-                            # list wants us to stop asking and we don't know
-                            # which car in the list is connected to our TWC.
-                            if(debugLevel >= 1):
-                                print(time_now() + ': Vehicle ' + str(vehicle.ID)
-                                      + ' is done charging or already trying to charge.  Stop asking to start charging.')
-                            vehicle.stopAskingToStartCharging = True
-                        else:
-                            # Car was unable to charge for some other reason, such
-                            # as 'could_not_wake_buses'.
-                            if(reason == 'could_not_wake_buses'):
-                                # This error often happens if you call
-                                # charge_start too quickly after another command
-                                # like drive_state. Even if you delay 5 seconds
-                                # between the commands, this error still comes
-                                # up occasionally. Retrying often succeeds, so
-                                # wait 5 secs and retry.
-                                # If all retries fail, we'll try again in a
-                                # minute because we set
-                                # carApiLastStartOrStopChargeTime = now earlier.
-                                time.sleep(5)
-                                continue
-                            else:
-                                # Start or stop charge failed with an error I
-                                # haven't seen before, so wait
-                                # carApiErrorRetryMins mins before trying again.
-                                print(time_now() + ': ERROR "' + reason + '" when trying to ' +
-                                      startOrStop + ' car charging via Tesla car API.  Will try again later.' +
-                                      "\nIf this error persists, please private message user CDragon at http://teslamotorsclub.com " \
-                                      "with a copy of this error.")
-                                result = 'error'
-                                vehicle.lastErrorTime = now
-
-            except (KeyError, TypeError):
-                # This catches cases like trying to access
-                # apiResponseDict['response'] when 'response' doesn't exist in
-                # apiResponseDict.
-                print(time_now() + ': ERROR: Failed to ' + startOrStop
-                      + ' car charging via Tesla car API.  Will try again later.')
-                vehicle.lastErrorTime = now
-            break
-
-    if(debugLevel >= 1 and carApiLastStartOrStopChargeTime == now):
-        print(time_now() + ': Car API ' + startOrStop + ' charge result: ' + result)
-
-    return result
-
-
 def queue_background_task(task):
     global backgroundTasksQueue, backgroundTasksCmds
 
@@ -1301,10 +582,8 @@ def queue_background_task(task):
         print(time_now() + ': queue_background_task - {} '.format(task['cmd']))
 
     if(task['cmd'] in backgroundTasksCmds):
-        # Some tasks, like cmd='charge', will be called once per second until
-        # a charge starts or we determine the car is done charging.  To avoid
-        # wasting memory queing up a bunch of these tasks when we're handling
-        # a charge cmd already, don't queue two of the same task.
+        # The meter check is queued about once per second. Don't queue two
+        # of the same task.
         return
 
     # Insert task['cmd'] in backgroundTasksCmds to prevent queuing another
@@ -1316,7 +595,7 @@ def queue_background_task(task):
 
 
 def background_tasks_thread():
-    global backgroundTasksQueue, backgroundTasksCmds, carApiLastErrorTime
+    global backgroundTasksQueue, backgroundTasksCmds
 
     while True:
 
@@ -1326,19 +605,7 @@ def background_tasks_thread():
             print(time_now() + ': background_tasks_thread - {} '.format(task['cmd']))
 
 
-        if(task['cmd'] in ('charge', 'carApiEmailPassword') and not carApiEnabled):
-            # Laur3ns: Tesla car API is disabled. Ignore the task.
-            if(debugLevel >= 10):
-                print(time_now() + ': Tesla car API disabled, ignore ' + task['cmd'])
-        elif(task['cmd'] == 'charge'):
-            # car_api_charge does nothing if it's been under 60 secs since it
-            # was last used so we shouldn't have to worry about calling this
-            # too frequently.
-            car_api_charge(task['charge'])
-        elif(task['cmd'] == 'carApiEmailPassword'):
-            carApiLastErrorTime = 0
-            car_api_available(task['email'], task['password'])
-        elif(task['cmd'] == 'checkGreenEnergy'):
+        if(task['cmd'] == 'checkGreenEnergy'):
             check_green_energy()
 
         # Delete task['cmd'] from backgroundTasksCmds such that
@@ -1523,131 +790,6 @@ def check_green_energy():
 # End functions
 #
 ##############################
-
-
-##############################
-#
-# Begin CarApiVehicle class
-#
-
-class CarApiVehicle:
-    ID = None
-
-    firstWakeAttemptTime = 0
-    lastWakeAttemptTime = 0
-    delayNextWakeAttempt = 0
-
-    lastErrorTime = 0
-    stopAskingToStartCharging = False
-    lat = 10000
-    lon = 10000
-
-    def __init__(self, ID):
-        self.ID = ID
-
-    def ready(self):
-        global carApiLastErrorTime, carApiErrorRetryMins
-
-        if(time.time() - self.lastErrorTime < carApiErrorRetryMins*60):
-            # It's been under carApiErrorRetryMins minutes since the car API
-            # generated an error on this vehicle. Return that car is not ready.
-            if(debugLevel >= 8):
-                print(time_now() + ': Vehicle ' + str(self.ID)
-                    + ' not ready because of recent lastErrorTime '
-                    + str(self.lastErrorTime))
-            return False
-
-        if(self.firstWakeAttemptTime == 0 and time.time() - self.lastWakeAttemptTime < 2*60):
-            # Less than 2 minutes since we successfully woke this car, so it
-            # should still be awake.  Tests on my car in energy saver mode show
-            # it returns to sleep state about two minutes after the last command
-            # was issued.  Times I've tested: 1:35, 1:57, 2:30
-            return True
-
-        if(debugLevel >= 8):
-            print(time_now() + ': Vehicle ' + str(self.ID)
-                + " not ready because it wasn't woken in the last 2 minutes.")
-        return False
-
-    def update_location(self):
-        global carApiLastErrorTime, carApiTransientErrors
-
-        if(self.ready() == False):
-            return False
-
-        apiResponseDict = {}
-
-        cmd = 'curl -s -m 60 -H "accept: application/json" -H "Authorization:Bearer ' + \
-              carApiBearerToken + \
-              '" "https://owner-api.teslamotors.com/api/1/vehicles/' + \
-              str(self.ID) + '/data_request/drive_state"'
-
-        # Retry up to 3 times on certain errors.
-        for retryCount in range(0, 3):
-            if(debugLevel >= 8):
-                print(time_now() + ': Car API cmd', cmd)
-            try:
-                apiResponseDict = json.loads(run_process(cmd).decode('ascii'))
-                # This error can happen here as well:
-                #   {'response': {'reason': 'could_not_wake_buses', 'result': False}}
-                # This one is somewhat common:
-                #   {'response': None, 'error': 'vehicle unavailable: {:error=>"vehicle unavailable:"}', 'error_description': ''}
-            except json.decoder.JSONDecodeError:
-                pass
-
-            try:
-                if(debugLevel >= 4):
-                    print(time_now() + ': Car API vehicle GPS location', apiResponseDict, '\n')
-
-                if('error' in apiResponseDict):
-                    foundKnownError = False
-                    error = apiResponseDict['error']
-                    for knownError in carApiTransientErrors:
-                        if(knownError == error[0:len(knownError)]):
-                            # I see these errors often enough that I think
-                            # it's worth re-trying in 1 minute rather than
-                            # waiting carApiErrorRetryMins minutes for retry
-                            # in the standard error handler.
-                            if(debugLevel >= 1):
-                                print(time_now() + ": Car API returned '"
-                                      + error
-                                      + "' when trying to get GPS location.  Try again in 1 minute.")
-                            time.sleep(60)
-                            foundKnownError = True
-                            break
-                    if(foundKnownError):
-                        continue
-
-                response = apiResponseDict['response']
-
-                # A successful call to drive_state will not contain a
-                # response['reason'], so we check if the 'reason' key exists.
-                if('reason' in response and response['reason'] == 'could_not_wake_buses'):
-                    # Retry after 5 seconds.  See notes in car_api_charge where
-                    # 'could_not_wake_buses' is handled.
-                    time.sleep(5)
-                    continue
-
-                self.lat = response['latitude']
-                self.lon = response['longitude']
-            except (KeyError, TypeError):
-                # This catches cases like trying to access
-                # apiResponseDict['response'] when 'response' doesn't exist in
-                # apiResponseDict.
-                if(debugLevel >= 1):
-                    print(time_now() + ": ERROR: Can't get GPS location of vehicle " + str(self.ID) + \
-                          ".  Will try again later.")
-                self.lastErrorTime = time.time()
-                return False
-
-            return True
-
-
-#
-# End CarApiVehicle class
-#
-##############################
-
 
 
 ##############################
@@ -1889,7 +1031,7 @@ class TWCSlave:
         #   1f 40 (80.00A)
         #   1f 41 (80.01A)
         #   ff ff (655.35A)
-        global fakeTWCID, slaveHeartbeatData, overrideMasterHeartbeatData
+        global fakeTWCID, slaveHeartbeatData
 
         if(self.protocolVersion == 1 and len(slaveHeartbeatData) > 7):
             # Cut array down to length 7
@@ -1996,46 +1138,7 @@ class TWCSlave:
         #                          telling slaves to limit power to 07 d0
         #                          (20.00A). 01 byte indicates Master is plugged
         #                          in to a car.)
-        global fakeTWCID, overrideMasterHeartbeatData, debugLevel, \
-               timeLastTx, carApiVehicles
-
-        if(len(overrideMasterHeartbeatData) >= 7):
-            self.masterHeartbeatData = overrideMasterHeartbeatData
-
-        if(self.protocolVersion == 2 and carApiEnabled):
-            # Laur3ns: only when the Tesla car API is enabled.
-            # TODO: Start and stop charging using protocol 2 commands to TWC
-            # instead of car api if I ever figure out how.
-            if(self.lastAmpsOffered == 0 and self.reportedAmpsActual > 4.0):
-                # Car is trying to charge, so stop it via car API.
-                # car_api_charge() will prevent telling the car to start or stop
-                # more than once per minute. Once the car gets the message to
-                # stop, reportedAmpsActualSignificantChangeMonitor should drop
-                # to near zero within a few seconds.
-                # WARNING: If you own two vehicles and one is charging at home but
-                # the other is charging away from home, this command will stop
-                # them both from charging.  If the away vehicle is not currently
-                # charging, I'm not sure if this would prevent it from charging
-                # when next plugged in.
-                queue_background_task({'cmd':'charge', 'charge':False})
-            elif(self.lastAmpsOffered >= 5.0 and self.reportedAmpsActual < 2.0
-                 and self.reportedState != 0x02
-            ):
-                # Car is not charging and is not reporting an error state, so
-                # try starting charge via car api.
-                queue_background_task({'cmd':'charge', 'charge':True})
-            elif(self.reportedAmpsActual > 4.0):
-                # At least one plugged in car is successfully charging. We don't
-                # know which car it is, so we must set
-                # vehicle.stopAskingToStartCharging = False on all vehicles such
-                # that if any vehicle is not charging without us calling
-                # car_api_charge(False), we'll try to start it charging again at
-                # least once. This probably isn't necessary but might prevent
-                # some unexpected case from never starting a charge. It also
-                # seems less confusing to see in the output that we always try
-                # to start API charging after the car stops taking a charge.
-                for vehicle in carApiVehicles:
-                    vehicle.stopAskingToStartCharging = False
+        global fakeTWCID
 
         send_msg(bytearray(b'\xFB\xE0') + fakeTWCID + bytearray(self.TWCID)
                  + bytearray(self.masterHeartbeatData))
@@ -2043,11 +1146,9 @@ class TWCSlave:
 
     def receive_slave_heartbeat(self, heartbeatData):
         # Handle heartbeat message received from real slave TWC.
-        global debugLevel, nonScheduledAmpsMax, \
-               maxAmpsToDivideAmongSlaves, wiringMaxAmpsAllTWCs, \
-               timeLastGreenEnergyCheck, greenEnergyAmpsOffset, \
-               slaveTWCRoundRobin, spikeAmpsToCancel6ALimit, \
-               chargeNowAmps, chargeNowTimeEnd, minAmpsPerTWC
+        global debugLevel, maxAmpsToDivideAmongSlaves, wiringMaxAmpsAllTWCs, \
+               timeLastGreenEnergyCheck, slaveTWCRoundRobin, \
+               spikeAmpsToCancel6ALimit, minAmpsPerTWC
 
         now = time.time()
         self.timeLastRx = now
@@ -2072,93 +1173,11 @@ class TWCSlave:
             self.timeReportedAmpsActualChangedSignificantly = now
             self.reportedAmpsActualSignificantChangeMonitor = self.reportedAmpsActual
 
-        ltNow = time.localtime()
-        hourNow = ltNow.tm_hour + (ltNow.tm_min / 60)
-        yesterday = ltNow.tm_wday - 1
-        if(yesterday < 0):
-            yesterday += 7
-
-        # Check if it's time to resume tracking green energy.
-        if(nonScheduledAmpsMax != -1 and hourResumeTrackGreenEnergy > -1
-           and hourResumeTrackGreenEnergy == hourNow
-        ):
-            nonScheduledAmpsMax = -1
-            save_settings()
-
-        # Check if we're within the hours we must use scheduledAmpsMax instead
-        # of nonScheduledAmpsMax
-        blnUseScheduledAmps = 0
-        if(scheduledAmpsMax > 0
-             and
-           scheduledAmpsStartHour > -1
-             and
-           scheduledAmpsEndHour > -1
-             and
-           scheduledAmpsDaysBitmap > 0
-        ):
-            if(scheduledAmpsStartHour > scheduledAmpsEndHour):
-                # We have a time like 8am to 7am which we must interpret as the
-                # 23-hour period after 8am or before 7am. Since this case always
-                # crosses midnight, we only ensure that scheduledAmpsDaysBitmap
-                # is set for the day the period starts on. For example, if
-                # scheduledAmpsDaysBitmap says only schedule on Monday, 8am to
-                # 7am, we apply scheduledAmpsMax from Monday at 8am to Monday at
-                # 11:59pm, and on Tuesday at 12am to Tuesday at 6:59am.
-                if(
-                   (
-                     hourNow >= scheduledAmpsStartHour
-                       and
-                     (scheduledAmpsDaysBitmap & (1 << ltNow.tm_wday))
-                   )
-                     or
-                   (
-                     hourNow < scheduledAmpsEndHour
-                       and
-                     (scheduledAmpsDaysBitmap & (1 << yesterday))
-                   )
-                ):
-                   blnUseScheduledAmps = 1
-            else:
-                # We have a time like 7am to 8am which we must interpret as the
-                # 1-hour period between 7am and 8am.
-                if(hourNow >= scheduledAmpsStartHour
-                   and hourNow < scheduledAmpsEndHour
-                   and (scheduledAmpsDaysBitmap & (1 << ltNow.tm_wday))
-                ):
-                   blnUseScheduledAmps = 1
-
-        if(chargeNowTimeEnd > 0 and chargeNowTimeEnd < now):
-            # We're beyond the one-day period where we want to charge at
-            # chargeNowAmps, so reset the chargeNow variables.
-            chargeNowAmps = 0
-            chargeNowTimeEnd = 0
-
-        if(chargeNowTimeEnd > 0 and chargeNowAmps > 0):
-            # We're still in the one-day period where we want to charge at
-            # chargeNowAmps, ignoring all other charging criteria.
-            maxAmpsToDivideAmongSlaves = chargeNowAmps
-            if(debugLevel >= 10):
-                print(time_now() + ': Charge at chargeNowAmps %.2f' % (chargeNowAmps))
-        elif(blnUseScheduledAmps):
-            # We're within the scheduled hours that we need to provide a set
-            # number of amps.
-            maxAmpsToDivideAmongSlaves = scheduledAmpsMax
-        else:
-            if(nonScheduledAmpsMax > -1):
-                maxAmpsToDivideAmongSlaves = nonScheduledAmpsMax
-            elif(now - timeLastGreenEnergyCheck > 1): # Laur3ns: increase interval to every 1s
-                timeLastGreenEnergyCheck = now
-
-                # Don't bother to check solar generation before 6am or after
-                # 8pm. Sunrise in most U.S. areas varies from a little before
-                # 6am in Jun to almost 7:30am in Nov before the clocks get set
-                # back an hour. Sunset can be ~4:30pm to just after 8pm.
-                #Nicer82: in Belgium even after 8pm we can still get excess green energy.
-                #if(ltNow.tm_hour < 6 or ltNow.tm_hour >= 21):
-                #    maxAmpsToDivideAmongSlaves = 0
-                #else:
-                #laur3ns: check always
-                queue_background_task({'cmd':'checkGreenEnergy'})
+        # Laur3ns: the meter logic always sets the budget. Check the meter
+        # about once per second in the background thread.
+        if(now - timeLastGreenEnergyCheck > 1):
+            timeLastGreenEnergyCheck = now
+            queue_background_task({'cmd':'checkGreenEnergy'})
 
         # Use backgroundTasksLock to prevent the background thread from changing
         # the value of maxAmpsToDivideAmongSlaves after we've checked the value
@@ -2528,9 +1547,6 @@ class TWCSlave:
         else:
             self.masterHeartbeatData = bytearray([0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00])
 
-        if(len(overrideMasterHeartbeatData) >= 7):
-            self.masterHeartbeatData = overrideMasterHeartbeatData
-
         if(debugLevel >= 1):
             self.print_status(heartbeatData)
 
@@ -2602,7 +1618,6 @@ ignoredData = bytearray()
 msg = bytearray()
 msgLen = 0
 lastTWCResponseMsg = None
-overrideMasterHeartbeatData = b''
 
 masterTWCID = ''
 slaveHeartbeatData = bytearray([0x01,0x0F,0xA0,0x0F,0xA0,0x00,0x00,0x00,0x00])
@@ -2615,17 +1630,9 @@ slaveTWCRoundRobin = []
 idxSlaveToSendNextHeartbeat = 0
 
 maxAmpsToDivideAmongSlaves = 0
-scheduledAmpsMax = -1
-scheduledAmpsStartHour = -1
-scheduledAmpsEndHour = -1
-scheduledAmpsDaysBitmap = 0x7F
-
-chargeNowAmps = 0
-chargeNowTimeEnd = 0
 
 spikeAmpsToCancel6ALimit = 16 # laur3ns: Tried 8A, but car got stuck at 6A still sometimes
 timeLastGreenEnergyCheck = 0
-hourResumeTrackGreenEnergy = -1
 kWhDelivered = 119
 timeLastkWhDelivered = time.time()
 timeLastkWhSaved = time.time()
@@ -2635,7 +1642,6 @@ timeLastkWhSaved = time.time()
 # TWCManagerSettings.txt in the same directory as the script even when pwd does
 # not match the script directory.
 settingsFileName = re.sub(r'/[^/]+$', r'/TWCManagerSettings.txt', __file__)
-nonScheduledAmpsMax = -1
 timeLastHeartbeatDebugOutput = 0
 
 webMsgPacked = ''
@@ -2644,31 +1650,6 @@ webMsgResult = 0
 
 timeTo0Aafter06 = 0
 timeToRaise2A = 0
-
-carApiLastErrorTime = 0
-carApiBearerToken = ''
-carApiRefreshToken = ''
-carApiTokenExpireTime = time.time()
-carApiLastStartOrStopChargeTime = 0
-carApiVehicles = []
-
-# Transient errors are ones that usually disappear if we retry the car API
-# command a minute or less later.
-# 'vehicle unavailable:' sounds like it implies the car is out of connection
-# range, but I once saw it returned by drive_state after wake_up returned
-# 'online'. In that case, the car is reacahble, but drive_state failed for some
-# reason. Thus we consider it a transient error.
-# Error strings below need only match the start of an error response such as:
-# {'response': None, 'error_description': '',
-# 'error': 'operation_timedout for txid `4853e3ad74de12733f8cc957c9f60040`}'}
-carApiTransientErrors = ['upstream internal error', 'operation_timedout',
-'vehicle unavailable']
-
-# Define minutes between retrying non-transient errors.
-carApiErrorRetryMins = 10
-
-homeLat = 10000
-homeLon = 10000
 
 backgroundTasksQueue = queue.Queue()
 backgroundTasksCmds = {}
@@ -2689,16 +1670,6 @@ ser = serial.Serial(rs485Adapter, baud, timeout=0)
 #
 
 load_settings()
-
-# Laur3ns: scheduled power, fixed non-scheduled power and 1-day charge bypass
-# the meter logic, so they are disabled. Reset any values from an old
-# settings file so the meter logic always controls the TWCs.
-if(nonScheduledAmpsMax != -1 or scheduledAmpsMax != -1):
-    print("Reset nonScheduledAmpsMax and scheduledAmpsMax from settings file to -1 (meter logic only)")
-nonScheduledAmpsMax = -1
-scheduledAmpsMax = -1
-hourResumeTrackGreenEnergy = -1
-
 
 # Create a background thread to handle tasks that take too long on the main
 # thread.  For a primer on threads in Python, see:
@@ -2865,26 +1836,12 @@ while True:
 
                 # Laur3ns: status polls from the web page arrive every 5 s,
                 # so only log them at debug level 2 and higher.
-                if(debugLevel >= 2 or (debugLevel >= 1 and webMsg not in (b'getStatus', b'getStatusJson'))):
-                    webMsgRedacted = webMsg
-
-                    # Hide car password in web request to send password to Tesla
-                    m = re.search(b'^(carApiEmailPassword=[^\n]+\n)', webMsg, re.MULTILINE)
-                    if(m):
-                        webMsgRedacted = m.group(1) + b'[HIDDEN]'
-                    print(time_now() + ": Web query: '" + str(webMsgRedacted) + "', id " + str(webMsgID) +
+                if(debugLevel >= 2 or (debugLevel >= 1 and webMsg != b'getStatusJson')):
+                    print(time_now() + ": Web query: '" + str(webMsg) + "', id " + str(webMsgID) +
                                        ", time " + str(webMsgTime) + ", type " + str(webMsgType))
                 webResponseMsg = ''
                 numPackets = 0
-                if(webMsg in (b'chargeNow', b'chargeNowCancel')
-                   or webMsg[0:20] == b'setNonScheduledAmps='
-                   or webMsg[0:17] == b'setScheduledAmps='
-                   or webMsg[0:30] == b'setResumeTrackGreenEnergyTime='
-                   or webMsg[0:16] == b'carApiEmailPass'):
-                    # Laur3ns: these bypass the meter logic or use the Tesla
-                    # car API. They are disabled.
-                    print(time_now() + ": Ignored disabled web command: " + str(webMsg.split(b"=")[0]))
-                elif(webMsg == b'getStatusJson'):
+                if(webMsg == b'getStatusJson'):
                     # Laur3ns: status for the web interface, as JSON.
                     webResponseMsg = json.dumps({
                         'time': round(now),
@@ -2907,64 +1864,6 @@ while True:
                         } for t in slaveTWCRoundRobin],
                     }, separators=(',', ':'))
                     numPackets = math.ceil(len(webResponseMsg) / 290)
-                elif(webMsg == b'getStatus'):
-                    needCarApiBearerToken = False
-                    if(carApiBearerToken == ''):
-                        for i in range(0, len(slaveTWCRoundRobin)):
-                            if(slaveTWCRoundRobin[i].protocolVersion == 2):
-                                needCarApiBearerToken = True
-
-                    webResponseMsg = (
-                        "%.2f" % (maxAmpsToDivideAmongSlaves) +
-                        '`' + "%.2f" % (wiringMaxAmpsAllTWCs) +
-                        '`' + "%.2f" % (minAmpsPerTWC) +
-                        '`' + "%.2f" % (chargeNowAmps) +
-                        '`' + str(nonScheduledAmpsMax) +
-                        '`' + str(scheduledAmpsMax) +
-                        '`' + "%02d:%02d" % (int(scheduledAmpsStartHour),
-                                             int((scheduledAmpsStartHour % 1) * 60)) +
-                        '`' + "%02d:%02d" % (int(scheduledAmpsEndHour),
-                                             int((scheduledAmpsEndHour % 1) * 60)) +
-                        '`' + str(scheduledAmpsDaysBitmap) +
-                        '`' + "%02d:%02d" % (int(hourResumeTrackGreenEnergy),
-                                             int((hourResumeTrackGreenEnergy % 1) * 60)) +
-                        # Send 1 if we need an email/password entered for car api, otherwise send 0
-                        '`' + ('1' if needCarApiBearerToken else '0') +
-                        '`' + str(len(slaveTWCRoundRobin))
-                        )
-
-                    for i in range(0, len(slaveTWCRoundRobin)):
-                        webResponseMsg += (
-                            '`' + "%02X%02X" % (slaveTWCRoundRobin[i].TWCID[0],
-                                                              slaveTWCRoundRobin[i].TWCID[1]) +
-                            '~' + str(slaveTWCRoundRobin[i].maxAmps) +
-                            '~' + "%.2f" % (slaveTWCRoundRobin[i].reportedAmpsActual) +
-                            '~' + str(slaveTWCRoundRobin[i].lastAmpsOffered) +
-                            '~' + str(slaveTWCRoundRobin[i].reportedState)
-                            )
-
-                elif(webMsg[0:20] == b'setNonScheduledAmps='):
-                    m = re.search(b'([-0-9]+)', webMsg[19:len(webMsg)])
-                    if(m):
-                        nonScheduledAmpsMax = int(m.group(1))
-
-                        # Save nonScheduledAmpsMax to SD card so the setting
-                        # isn't lost on power failure or script restart.
-                        save_settings()
-                elif(webMsg[0:17] == b'setScheduledAmps='):
-                    m = re.search(b'([-0-9]+)\nstartTime=([-0-9]+):([0-9]+)\nendTime=([-0-9]+):([0-9]+)\ndays=([0-9]+)', \
-                                  webMsg[17:len(webMsg)], re.MULTILINE)
-                    if(m):
-                        scheduledAmpsMax = int(m.group(1))
-                        scheduledAmpsStartHour = int(m.group(2)) + (int(m.group(3)) / 60)
-                        scheduledAmpsEndHour = int(m.group(4)) + (int(m.group(5)) / 60)
-                        scheduledAmpsDaysBitmap = int(m.group(6))
-                        save_settings()
-                elif(webMsg[0:30] == b'setResumeTrackGreenEnergyTime='):
-                    m = re.search(b'([-0-9]+):([0-9]+)', webMsg[30:len(webMsg)], re.MULTILINE)
-                    if(m):
-                        hourResumeTrackGreenEnergy = int(m.group(1)) + (int(m.group(2)) / 60)
-                        save_settings()
                 elif(webMsg[0:11] == b'sendTWCMsg='):
                     m = re.search(b'([0-9a-fA-F]+)', webMsg[11:len(webMsg)], re.MULTILINE)
                     if(m):
@@ -2987,26 +1886,6 @@ while True:
                         webResponseMsg = hex_str(lastTWCResponseMsg)
                     else:
                         webResponseMsg = 'None'
-                elif(webMsg[0:20] == b'carApiEmailPassword='):
-                    m = re.search(b'([^\n]+)\n([^\n]+)', webMsg[20:len(webMsg)], re.MULTILINE)
-                    if(m):
-                        queue_background_task({'cmd':'carApiEmailPassword',
-                                                  'email':m.group(1).decode('ascii'),
-                                                  'password':m.group(2).decode('ascii')})
-                elif(webMsg[0:23] == b'setMasterHeartbeatData='):
-                    m = re.search(b'([0-9a-fA-F]*)', webMsg[23:len(webMsg)], re.MULTILINE)
-                    if(m):
-                        if(len(m.group(1)) > 0):
-                            overrideMasterHeartbeatData = trim_pad(bytearray.fromhex(m.group(1).decode('ascii')),
-                                                                   9 if slaveTWCRoundRobin[0].protocolVersion == 2 else 7)
-                        else:
-                            overrideMasterHeartbeatData = b''
-                elif(webMsg == b'chargeNow'):
-                    chargeNowAmps = wiringMaxAmpsAllTWCs
-                    chargeNowTimeEnd = now + 60*60*24
-                elif(webMsg == b'chargeNowCancel'):
-                    chargeNowAmps = 0
-                    chargeNowTimeEnd = 0
                 elif(webMsg == b'dumpState'):
                     # dumpState commands are used for debugging. They are called
                     # using a web page:
@@ -3017,20 +1896,8 @@ while True:
                         + ', wiringMaxAmpsAllTWCs=' + str(wiringMaxAmpsAllTWCs)
                         + ', wiringMaxAmpsPerTWC=' + str(wiringMaxAmpsPerTWC)
                         + ', minAmpsPerTWC=' + str(minAmpsPerTWC)
-                        + ', greenEnergyAmpsOffset=' + str(greenEnergyAmpsOffset)
                         + ', debugLevel=' + str(debugLevel)
                         + '\n')
-                    webResponseMsg += (
-                        'carApiEnabled=' + str(carApiEnabled)
-                        + '\ncarApiLastStartOrStopChargeTime=' + str(time.strftime("%m-%d-%y %H:%M:%S", time.localtime(carApiLastStartOrStopChargeTime)))
-                        + '\ncarApiLastErrorTime=' + str(time.strftime("%m-%d-%y %H:%M:%S", time.localtime(carApiLastErrorTime)))
-                        + '\ncarApiTokenExpireTime=' + str(time.strftime("%m-%d-%y %H:%M:%S", time.localtime(carApiTokenExpireTime)))
-                        + '\n'
-                        )
-
-                    for vehicle in carApiVehicles:
-                        webResponseMsg += str(vehicle.__dict__) + '\n'
-
                     webResponseMsg += 'slaveTWCRoundRobin:\n'
                     for slaveTWC in slaveTWCRoundRobin:
                         webResponseMsg += str(slaveTWC.__dict__) + '\n'
