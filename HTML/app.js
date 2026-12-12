@@ -7,8 +7,18 @@
 
     // TWC heartbeat states (from the TWCManager protocol notes).
     var STATES = {
-        0: 'Ready', 1: 'Charging', 2: 'Error', 3: 'Not charging',
-        4: 'Ready to charge', 5: 'Busy', 8: 'Starting to charge'
+        0: 'Ready',
+        1: 'Charging',
+        2: 'Error',
+        3: 'Not charging',
+        4: 'Car ready, waiting to charge',
+        5: 'Busy',
+        6: 'Raising limit',
+        7: 'Lowering limit',
+        8: 'Starting to charge',
+        9: 'Accepting new limit',
+        10: 'Limit change done',
+        15: 'Unknown (code 15)'
     };
 
     function $(id) { return document.getElementById(id); }
@@ -94,17 +104,6 @@
         $('chargers').innerHTML = html;
     }
 
-    function renderLimits(app) {
-        var rows = [
-            ['Main fuse (per phase)', app.mainFuseAmps + ' A'],
-            ['Max all chargers', app.wiringMaxAmpsAllTWCs + ' A'],
-            ['Max per charger', app.wiringMaxAmpsPerTWC + ' A'],
-            ['Fail safe (bad meter data)', app.failSafeAmps + ' A'],
-            ['Minimum budget', app.minBudgetAmps + ' A' + (app.minBudgetAmps === 0 ? ' (pause allowed)' : '')]
-        ];
-        $('limits').innerHTML = rows.map(function (r) { return '<div><dt>' + r[0] + '</dt><dd>' + r[1] + '</dd></div>'; }).join('');
-    }
-
     function render(data) {
         var app = data.app, meter = data.meter;
         renderGrid(meter, app);
@@ -114,7 +113,6 @@
         }
         renderBudget(app);
         renderChargers(app);
-        renderLimits(app);
         if (app.meterFailSafe) {
             setStatus('warn', 'FAIL SAFE: meter data invalid, limited to ' + app.failSafeAmps + ' A');
         } else if (meter && meter.max > app.mainFuseAmps) {
