@@ -54,6 +54,8 @@ import math
 import struct
 import traceback
 import sysv_ipc
+import sys
+import errno
 import json
 import os
 from datetime import datetime
@@ -306,6 +308,32 @@ def web_ipc_receive():
                       "was removed. Opening a new queue.")
         webIPCqueue = open_web_ipc_queue()
         return None
+
+
+# Laur3ns: errors in the main loop. If errors repeat (less than
+# loopErrorGapSeconds apart) for more than loopErrorExitSeconds, exit so that
+# systemd restarts TWCManager with a clean state.
+loopErrorExitSeconds = 60
+loopErrorGapSeconds = 2
+loopErrorSince = 0
+loopErrorLast = 0
+
+def main_loop_error(now):
+    """Record a main loop error. Return True if TWCManager must exit."""
+    global loopErrorSince, loopErrorLast
+    if(now - loopErrorLast > loopErrorGapSeconds):
+        loopErrorSince = now
+    loopErrorLast = now
+    return now - loopErrorSince > loopErrorExitSeconds
+
+
+def serial_port_lost(e):
+    """Return True if the error means the RS-485 adapter is gone (USB
+    disconnect or reset). The port cannot be used again: exit and restart."""
+    if(isinstance(e, serial.SerialException)):
+        return True
+    return (isinstance(e, OSError)
+            and e.errno in (errno.EIO, errno.ENXIO, errno.ENODEV, errno.EBADF))
 
 
 def delete_slave(deleteSlaveID):
@@ -1727,12 +1755,19 @@ while True:
         break
 
     except Exception as e:
-        # Print info about unhandled exceptions, then continue.  Search for
-        # 'Traceback' to find these in the log.
-        traceback.print_exc()
-
-        # Sleep 5 seconds so the user might see the error.
-        time.sleep(5)
+        # Laur3ns: log the error (at most once per minute) and continue at
+        # once, so heartbeats and RS-485 reads go on. The original code slept
+        # 5 s here, which dropped the chargers when an error repeated.
+        if(serial_port_lost(e)):
+            print(time_now() + ": ERROR: RS-485 adapter lost (" + str(e) + "). "
+                  "Exit; systemd starts TWCManager again and opens the port.")
+            sys.exit(1)
+        log_throttled('loop-error', time_now() + ": ERROR in main loop:\n" + traceback.format_exc())
+        if(main_loop_error(time.time())):
+            print(time_now() + ": ERROR: main loop errors for more than {}s. "
+                  "Exit; systemd starts TWCManager again.".format(loopErrorExitSeconds))
+            sys.exit(1)
+        time.sleep(0.1)
 
 
 # Wait for background tasks thread to finish all tasks.
