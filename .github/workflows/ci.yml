@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  python:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # 3.9 = Raspberry Pi OS Bullseye, 3.11 = Bookworm, 3.13 = current.
+        python: ['3.9', '3.11', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements-dev.txt
+      - name: Compile
+        run: python -W error -m py_compile TWCManager.py
+      - name: Lint (errors only)
+        run: flake8 --select=E9,F63,F7,F821,F822,F823 TWCManager.py tests
+      - name: Unit tests
+        run: pytest -q tests
+
+  php-shell:
+    name: PHP and shell syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: PHP syntax
+        run: for f in HTML/*.php; do php -l "$f" || exit 1; done
+      - name: Shell syntax
+        run: |
+          bash -n update-twc.sh
+          bash -n twcmanagerctl
+          shellcheck -S error update-twc.sh twcmanagerctl

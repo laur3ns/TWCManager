@@ -642,7 +642,8 @@ def send_master_linkready2():
     # they're quite rare so I haven't seen them).
     send_msg(bytearray(b'\xFB\xE2') + fakeTWCID + masterSign + bytearray(b'\x00\x00\x00\x00\x00\x00\x00\x00'))
 
-def send_slave_linkready():
+def send_slave_linkready(protocolVersion=2):
+    # Only used when TWCManager plays a fake slave (fakeMaster = 0).
     # In the message below, \x1F\x40 (hex 0x1f40 or 8000 in base 10) refers to
     # this being a max 80.00Amp charger model.
     # EU chargers are 32A and send 0x0c80 (3200 in base 10).
@@ -652,7 +653,7 @@ def send_slave_linkready():
     # LED on. Manual says this means "The networked Wall Connectors have
     # different maximum current capabilities".
     msg = bytearray(b'\xFD\xE2') + fakeTWCID + slaveSign + bytearray(b'\x1F\x40\x00\x00\x00\x00\x00\x00')
-    if(self.protocolVersion == 2):
+    if(protocolVersion == 2):
         msg += bytearray(b'\x00\x00')
 
     send_msg(msg)
@@ -857,7 +858,7 @@ def car_api_available(email = None, password = None, charge = None):
                 if(now - vehicle.lastWakeAttemptTime <= vehicle.delayNextWakeAttempt):
                     if(debugLevel >= 10):
                         print(time_now() + ": car_api_available returning False because we are still delaying "
-                              + str(delayNextWakeAttempt) + " seconds after the last failed wake attempt.")
+                              + str(vehicle.delayNextWakeAttempt) + " seconds after the last failed wake attempt.")
                     return False
 
                 # It's been delayNextWakeAttempt seconds since we last failed to
@@ -1375,6 +1376,48 @@ def read_dsmr_current_max():
         return None
 
     return current_max
+
+
+def calc_share(budget, othersActual):
+    # Laur3ns: amps to offer one TWC, from the budget for all TWCs and the
+    # current that the other TWCs actually draw. Returns (amps, numCarsCharging).
+    # The TWC gets what the others leave, but not more than a fair share of
+    # the budget among the cars that charge (this TWC counted as one).
+    desired = budget - sum(othersActual)
+    numCarsCharging = 1 + len([a for a in othersActual if a >= 1.0])
+    #Nicer82: rounding on 1 digit works better on EU chargers.
+    fairShare = round(budget / numCarsCharging, 1)
+    return min(desired, fairShare), numCarsCharging
+
+
+def calc_idle_offer(desired, ampsActual, minAmpsTWC, lastOffered, timeIncreaseSeen, now):
+    # Laur3ns: offer to a TWC with no car drawing current (ampsActual < 1A).
+    # Returns (amps, timeIncreaseSeen).
+    # - At most idleOfferAmps (never less than the TWC minimum). Without this,
+    #   every idle TWC is offered the full budget, so two cars that start at
+    #   the same time can draw up to twice the budget.
+    # - Only fixed steps (idleOfferSteps, rounded down). Each offer change
+    #   changes the pilot signal, which can wake a parked car. A lower step
+    #   applies at once (safety). A higher step applies only after it was
+    #   possible for idleIncreaseDelaySeconds without a break.
+    # A TWC that draws current is not changed here.
+    if(ampsActual >= 1.0):
+        return desired, 0
+    idleCap = max(idleOfferAmps, minAmpsTWC)
+    if(desired > idleCap):
+        desired = idleCap
+    if(desired < minAmpsTWC):
+        # Too little for a car; the caller handles this case.
+        return desired, 0
+    steps = [x for x in idleOfferSteps if minAmpsTWC <= x <= idleCap]
+    steps.append(minAmpsTWC)
+    stepped = max([x for x in steps if x <= desired])
+    if(stepped > lastOffered >= minAmpsTWC):
+        if(timeIncreaseSeen == 0):
+            timeIncreaseSeen = now
+        if(now - timeIncreaseSeen < idleIncreaseDelaySeconds):
+            return lastOffered, timeIncreaseSeen
+    return stepped, 0
 
 
 def calc_max_amps_to_divide(current_max, current_amps_actual_all_twcs):
@@ -2109,57 +2152,13 @@ class TWCSlave:
             maxAmpsToDivideAmongSlaves = wiringMaxAmpsAllTWCs
 
         # Determine how many cars are charging and how many amps they're using
-        numCarsCharging = 1
-        desiredAmpsOffered = maxAmpsToDivideAmongSlaves
-        for slaveTWC in slaveTWCRoundRobin:
-            if(slaveTWC.TWCID != self.TWCID):
-                # To avoid exceeding maxAmpsToDivideAmongSlaves, we must
-                # subtract the actual amps being used by this TWC from the amps
-                # we will offer.
-                desiredAmpsOffered -= slaveTWC.reportedAmpsActual
-                if(slaveTWC.reportedAmpsActual >= 1.0):
-                    numCarsCharging += 1
+        desiredAmpsOffered, numCarsCharging = calc_share(
+            maxAmpsToDivideAmongSlaves,
+            [t.reportedAmpsActual for t in slaveTWCRoundRobin if t.TWCID != self.TWCID])
 
-        # Allocate this slave a fraction of maxAmpsToDivideAmongSlaves divided
-        # by the number of cars actually charging.
-        #Nicer82: to use this change with care, but in my case, it seems to work bettor on a EU charger rounding on 1 digit.
-        fairShareAmps = round(maxAmpsToDivideAmongSlaves / numCarsCharging,1)
-        if(desiredAmpsOffered > fairShareAmps):
-            desiredAmpsOffered = fairShareAmps
-
-        # Laur3ns: a TWC with no car drawing current gets at most
-        # idleOfferAmps (never less than the TWC minimum). Without this,
-        # every idle TWC is offered the full budget, so two cars that start
-        # at the same time can draw up to twice the budget. When the car
-        # draws current, the TWC counts as charging and gets its full share
-        # at the next heartbeat (about 1-2 s later).
-        idleCap = max(idleOfferAmps, self.minAmpsTWCSupports)
-        if(self.reportedAmpsActual < 1.0 and desiredAmpsOffered > idleCap):
-            desiredAmpsOffered = idleCap
-
-        # Laur3ns: keep the offer to an idle TWC stable. Each change makes the
-        # TWC change the pilot signal, which can wake a car and make it start
-        # a short charge. So an idle TWC gets only fixed steps (idleOfferSteps,
-        # rounded down). A lower step is applied at once (safety). A higher
-        # step is applied only after it was possible for
-        # idleIncreaseDelaySeconds without a break.
-        if(self.reportedAmpsActual < 1.0 and desiredAmpsOffered >= self.minAmpsTWCSupports):
-            steps = [x for x in idleOfferSteps if self.minAmpsTWCSupports <= x <= idleCap]
-            steps.append(self.minAmpsTWCSupports)
-            stepped = max([x for x in steps if x <= desiredAmpsOffered])
-            if(stepped > self.lastAmpsOffered >= self.minAmpsTWCSupports):
-                if(self.timeIdleIncreaseSeen == 0):
-                    self.timeIdleIncreaseSeen = now
-                if(now - self.timeIdleIncreaseSeen < idleIncreaseDelaySeconds):
-                    # Not yet: keep the current step.
-                    stepped = self.lastAmpsOffered
-                else:
-                    self.timeIdleIncreaseSeen = 0
-            else:
-                self.timeIdleIncreaseSeen = 0
-            desiredAmpsOffered = stepped
-        else:
-            self.timeIdleIncreaseSeen = 0
+        desiredAmpsOffered, self.timeIdleIncreaseSeen = calc_idle_offer(
+            desiredAmpsOffered, self.reportedAmpsActual, self.minAmpsTWCSupports,
+            self.lastAmpsOffered, self.timeIdleIncreaseSeen, now)
 
         if(debugLevel >= 10):
             print("desiredAmpsOffered reduced from " + str(maxAmpsToDivideAmongSlaves)
@@ -3197,7 +3196,7 @@ while True:
                 # end of the string (even without the re.MULTILINE option), and
                 # sometimes our strings do end with a newline character that is
                 # actually the CRC byte with a value of 0A or 0D.
-                msgMatch = re.search(b'^\xfd\xe2(..)(.)(..)\x00\x00\x00\x00\x00\x00.+\Z', msg, re.DOTALL)
+                msgMatch = re.search(rb'^\xfd\xe2(..)(.)(..)\x00\x00\x00\x00\x00\x00.+\Z', msg, re.DOTALL)
                 if(msgMatch and foundMsgMatch == False):
                     # Handle linkready message from slave.
                     #
@@ -3289,7 +3288,7 @@ while True:
                     slaveTWC.timeLastRx = time.time()
                     slaveTWC.send_master_heartbeat()
                 else:
-                    msgMatch = re.search(b'\A\xfd\xe0(..)(..)(.......+?).\Z', msg, re.DOTALL)
+                    msgMatch = re.search(rb'\A\xfd\xe0(..)(..)(.......+?).\Z', msg, re.DOTALL)
                 if(msgMatch and foundMsgMatch == False):
                     # Handle heartbeat message from slave.
                     #
@@ -3332,7 +3331,7 @@ while True:
                                 (senderID[0], senderID[1],
                                 hex_str(heartbeatData), receiverID[0], receiverID[1]))
                 else:
-                    msgMatch = re.search(b'\A\xfd\xeb(..)(..)(.+?).\Z', msg, re.DOTALL)
+                    msgMatch = re.search(rb'\A\xfd\xeb(..)(..)(.+?).\Z', msg, re.DOTALL)
                 if(msgMatch and foundMsgMatch == False):
                     # Handle kWh total and voltage message from slave.
                     #
@@ -3366,7 +3365,7 @@ while True:
                             (senderID[0], senderID[1],
                             hex_str(data)))
                 else:
-                    msgMatch = re.search(b'\A\xfc(\xe1|\xe2)(..)(.)\x00\x00\x00\x00\x00\x00\x00\x00.+\Z', msg, re.DOTALL)
+                    msgMatch = re.search(rb'\A\xfc(\xe1|\xe2)(..)(.)\x00\x00\x00\x00\x00\x00\x00\x00.+\Z', msg, re.DOTALL)
                 if(msgMatch and foundMsgMatch == False):
                     foundMsgMatch = True
                     print(time_now() + " ERROR: TWC is set to Master mode so it can't be controlled by TWCManager.  " \
@@ -3381,7 +3380,7 @@ while True:
                 # Pretend to be a slave TWC
 
                 foundMsgMatch = False
-                msgMatch = re.search(b'\A\xfc\xe1(..)(.)\x00\x00\x00\x00\x00\x00\x00\x00+?.\Z', msg, re.DOTALL)
+                msgMatch = re.search(rb'\A\xfc\xe1(..)(.)\x00\x00\x00\x00\x00\x00\x00\x00+?.\Z', msg, re.DOTALL)
                 if(msgMatch and foundMsgMatch == False):
                     # Handle linkready1 from master.
                     # See notes in send_master_linkready1() for details.
@@ -3407,7 +3406,7 @@ while True:
                     # linkready2.
 
                 else:
-                    msgMatch = re.search(b'\A\xfb\xe2(..)(.)\x00\x00\x00\x00\x00\x00\x00\x00+?.\Z', msg, re.DOTALL)
+                    msgMatch = re.search(rb'\A\xfb\xe2(..)(.)\x00\x00\x00\x00\x00\x00\x00\x00+?.\Z', msg, re.DOTALL)
                 if(msgMatch and foundMsgMatch == False):
                     # Handle linkready2 from master.
                     # See notes in send_master_linkready2() for details.
@@ -3428,7 +3427,7 @@ while True:
                     if(senderID == fakeTWCID):
                         master_id_conflict()
                 else:
-                    msgMatch = re.search(b'\A\xfb\xe0(..)(..)(.......+?).\Z', msg, re.DOTALL)
+                    msgMatch = re.search(rb'\A\xfb\xe0(..)(..)(.......+?).\Z', msg, re.DOTALL)
                 if(msgMatch and foundMsgMatch == False):
                     # Handle heartbeat message from Master.
                     foundMsgMatch = True
@@ -3524,7 +3523,7 @@ while True:
                     slaveTWC.send_slave_heartbeat(senderID)
                     slaveTWC.print_status(slaveHeartbeatData)
                 else:
-                    msgMatch = re.search(b'\A\xfc\x1d\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00+?.\Z', msg, re.DOTALL)
+                    msgMatch = re.search(rb'\A\xfc\x1d\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00+?.\Z', msg, re.DOTALL)
                 if(msgMatch and foundMsgMatch == False):
                     # Handle 2-hour idle message
                     #
@@ -3545,7 +3544,7 @@ while True:
                     if(debugLevel >= 1):
                         print(time_now() + ": Received 2-hour idle message from Master.")
                 else:
-                    msgMatch = re.search(b'\A\xfd\xe2(..)(.)(..)\x00\x00\x00\x00\x00\x00.+\Z', msg, re.DOTALL)
+                    msgMatch = re.search(rb'\A\xfd\xe2(..)(.)(..)\x00\x00\x00\x00\x00\x00.+\Z', msg, re.DOTALL)
                 if(msgMatch and foundMsgMatch == False):
                     # Handle linkready message from slave on network that
                     # presumably isn't us.
@@ -3565,7 +3564,7 @@ while True:
 
                     new_slave(senderID, maxAmps)
                 else:
-                    msgMatch = re.search(b'\A\xfd\xe0(..)(..)(.......+?).\Z', msg, re.DOTALL)
+                    msgMatch = re.search(rb'\A\xfd\xe0(..)(..)(.......+?).\Z', msg, re.DOTALL)
                 if(msgMatch and foundMsgMatch == False):
                     # Handle heartbeat message from slave on network that
                     # presumably isn't us.
@@ -3590,7 +3589,7 @@ while True:
 
                     slaveTWC.print_status(heartbeatData)
                 else:
-                    msgMatch = re.search(b'\A\xfb\xeb(..)(..)(\x00\x00\x00\x00\x00\x00\x00\x00\x00+?).\Z', msg, re.DOTALL)
+                    msgMatch = re.search(rb'\A\xfb\xeb(..)(..)(\x00\x00\x00\x00\x00\x00\x00\x00\x00+?).\Z', msg, re.DOTALL)
                 if(msgMatch and foundMsgMatch == False):
                     # Handle voltage request message.  This is only supported in
                     # Protocol 2 so we always reply with a 16-byte message.
@@ -3621,7 +3620,7 @@ while True:
                                  + kWhPacked
                                  + bytearray(b'\x00\xF0\x00\x00\x00\x00\x00'))
                 else:
-                    msgMatch = re.search(b'\A\xfd\xeb(..)(.........+?).\Z', msg, re.DOTALL)
+                    msgMatch = re.search(rb'\A\xfd\xeb(..)(.........+?).\Z', msg, re.DOTALL)
                 if(msgMatch and foundMsgMatch == False):
                     # Handle voltage response message.
                     # Example US value:

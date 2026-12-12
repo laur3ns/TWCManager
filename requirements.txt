@@ -1,0 +1,3 @@
+# Runtime dependencies of TWCManager.py (on the Pi: apt install python3-serial python3-sysv-ipc)
+pyserial
+sysv_ipc
