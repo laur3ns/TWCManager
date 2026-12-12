@@ -78,3 +78,22 @@ def test_defaults_not_changed_by_load(tmp_path):
     values, _, _ = config.load(str(tmp_path / 'missing.json'))
     values['idleOfferSteps'].append(20)
     assert config.DEFAULTS['idleOfferSteps'] == [6, 10, 16]
+
+
+def test_settings_folder_is_on_disk():
+    # /home/pi/private is a link to /run/user/1000, deleted at logout.
+    assert config.CONFIG_DIR == '/home/pi/.config/twcmanager'
+    assert config.DEFAULTS['dsmrState'] == '/run/twc/dsmr_state.json'
+
+
+def test_find_file_prefers_new_then_old(tmp_path, monkeypatch):
+    new, old = tmp_path / 'new', tmp_path / 'old'
+    new.mkdir()
+    old.mkdir()
+    monkeypatch.setattr(config, 'CONFIG_DIR', str(new))
+    monkeypatch.setattr(config, 'LEGACY_DIR', str(old))
+    assert config.find_file('x.json') == str(new / 'x.json')
+    (old / 'x.json').write_text('{}')
+    assert config.find_file('x.json') == str(old / 'x.json')
+    (new / 'x.json').write_text('{}')
+    assert config.find_file('x.json') == str(new / 'x.json')

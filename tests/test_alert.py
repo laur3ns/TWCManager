@@ -14,6 +14,7 @@ def alert(tmp_path, monkeypatch):
     spec.loader.exec_module(mod)
     monkeypatch.setattr(mod, 'STATE_DIR', str(tmp_path / 'state'))
     monkeypatch.setattr(mod, 'CONFIG_FILE', str(tmp_path / 'missing.conf'))
+    monkeypatch.setattr(mod, 'LEGACY_CONFIG_FILE', str(tmp_path / 'legacy.conf'))
     sent = []
     monkeypatch.setattr(mod, 'send', lambda s, b, c: sent.append(s) or True)
     mod.sent = sent
@@ -45,3 +46,13 @@ def test_missing_config_does_not_fail(tmp_path):
     spec.loader.exec_module(mod)
     assert mod.read_config(str(tmp_path / 'none.conf')) == {}
     assert mod.send('s', 'b', {}) is False
+
+
+def test_config_new_path_then_old_path(alert, tmp_path):
+    legacy = tmp_path / 'legacy.conf'
+    legacy.write_text('ALERT_TO=old@example.com\n')
+    assert alert.read_config()['ALERT_TO'] == 'old@example.com'
+    new = tmp_path / 'new.conf'
+    new.write_text('ALERT_TO=new@example.com\n')
+    alert.CONFIG_FILE = str(new)
+    assert alert.read_config()['ALERT_TO'] == 'new@example.com'

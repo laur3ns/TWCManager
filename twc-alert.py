@@ -6,7 +6,8 @@ Usage:
     twc-alert.py test                       send a test email now
 
 Configuration (outside Git, readable by user pi only):
-    /home/pi/private/twc-alert.conf
+    /home/pi/.config/twcmanager/twc-alert.conf
+    (old path /home/pi/private/twc-alert.conf is read if the new one is missing)
         RESEND_API_KEY=re_...
         ALERT_FROM=sender@example.com
         ALERT_TO=recipient@example.com
@@ -23,7 +24,8 @@ import time
 import urllib.error
 import urllib.request
 
-CONFIG_FILE = '/home/pi/private/twc-alert.conf'
+CONFIG_FILE = '/home/pi/.config/twcmanager/twc-alert.conf'
+LEGACY_CONFIG_FILE = '/home/pi/private/twc-alert.conf'
 STATE_DIR = '/home/pi/scripts/twc-alert-state'
 MIN_INTERVAL = 3600  # seconds between two emails of the same type
 API_URL = 'https://api.resend.com/emails'
@@ -33,7 +35,11 @@ def log(msg):
     print('twc-alert: ' + msg, flush=True)
 
 
-def read_config(path=CONFIG_FILE):
+def read_config(path=None):
+    if path is None:
+        path = CONFIG_FILE
+        if not os.path.exists(path) and os.path.exists(LEGACY_CONFIG_FILE):
+            path = LEGACY_CONFIG_FILE
     config = {}
     try:
         with open(path) as f:

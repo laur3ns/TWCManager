@@ -23,6 +23,7 @@ import config  # noqa: E402
 FUNCTIONS = {
     'log_throttled', 'read_dsmr_current_max', 'calc_max_amps_to_divide',
     'calc_share', 'calc_idle_offer', 'check_green_energy', 'lead_slave_twc',
+    'dsmr_state_path',
 }
 SETTINGS = {
     'mainFuseAmps', 'wiringMaxAmpsAllTWCs', 'wiringMaxAmpsPerTWC',
@@ -49,6 +50,7 @@ def load(dsmr_path):
         'backgroundTasksLock': threading.Lock(),
         'maxAmpsToDivideAmongSlaves': 0, 'slaveTWCRoundRobin': [],
         'twcAmps': 0.0, 'dsmrState': str(dsmr_path),
+        'dsmrStateLegacy': str(dsmr_path) + '.legacy',
         'cfg': dict(config.DEFAULTS),
     }
     ns['total_amps_actual_all_twcs'] = lambda: ns['twcAmps']

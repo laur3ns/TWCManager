@@ -212,3 +212,35 @@ def test_fail_safe_timer_resets_on_good_data(twc, meter):
     meter(5)
     twc['check_green_energy']()
     assert twc['meterFailSafeSince'] == 0
+
+
+# --- Meter file path: new path or old path, whichever is newer ---------------
+
+def test_dsmr_path_new_only(twc, meter):
+    meter(5)
+    assert twc['dsmr_state_path']() == twc['dsmrState']
+
+
+def test_dsmr_path_old_only(twc):
+    legacy = twc['dsmrStateLegacy']
+    with open(legacy, 'w') as f:
+        f.write('{"state": {"current_max": 7}}')
+    assert twc['dsmr_state_path']() == legacy
+    assert twc['read_dsmr_current_max']() == 7
+
+
+def test_dsmr_path_newer_wins(twc, meter):
+    legacy = twc['dsmrStateLegacy']
+    with open(legacy, 'w') as f:
+        f.write('{"state": {"current_max": 7}}')
+    meter(5, age=60)  # new path stale, old path fresh: use old
+    assert twc['read_dsmr_current_max']() == 7
+    meter(5)
+    t = os.path.getmtime(twc['dsmrState']) - 30
+    os.utime(legacy, (t, t))  # now the new path is newer
+    assert twc['read_dsmr_current_max']() == 5
+
+
+def test_dsmr_path_none_exists(twc):
+    assert twc['dsmr_state_path']() == twc['dsmrState']
+    assert twc['read_dsmr_current_max']() is None
