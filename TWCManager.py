@@ -56,6 +56,7 @@ import traceback
 import sysv_ipc
 import sys
 import errno
+import socket
 import json
 import os
 from datetime import datetime
@@ -134,12 +135,42 @@ def log_throttled(key, msg, interval=60):
 # a separate process.
 alertScript = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'twc-alert.py')
 
+alertMinInterval = 3600
+alertLastSent = {}
+
 def send_alert(alertType, subject, body=''):
+    # Laur3ns: at most one process for each alert type for each hour. Some
+    # callers (fail safe) call this about once per second.
+    now = time.time()
+    if(now - alertLastSent.get(alertType, -alertMinInterval) < alertMinInterval):
+        return False
+    alertLastSent[alertType] = now
     try:
         subprocess.Popen(['python3', alertScript, alertType, subject, body],
                          stdin=subprocess.DEVNULL)
     except Exception as e:
         print('send_alert failed: ' + str(e))
+    return True
+
+
+# Laur3ns: systemd notify protocol (Type=notify, WatchdogSec in
+# twcmanager.service). Without NOTIFY_SOCKET (tests, manual start) this does
+# nothing.
+def sd_notify(state):
+    addr = os.environ.get('NOTIFY_SOCKET')
+    if(not addr):
+        return False
+    if(addr[0] == '@'):
+        addr = '\0' + addr[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.connect(addr)
+            sock.sendall(state.encode('ascii'))
+        return True
+    except OSError:
+        return False
+
+timeLastWatchdogNotify = 0
 
 def time_now():
     global displayMilliseconds
@@ -531,10 +562,9 @@ failSafeAlertSeconds = cfg['failSafeAlertSeconds']
 # Laur3ns: second guard for the fail safe. If the background thread did not
 # check the meter for meterWatchdogSeconds, limit the TWCs to failSafeAmps.
 meterWatchdogSeconds = 10
-meterWatchdogAlertTime = 0
 
 def meter_watchdog(now):
-    global maxAmpsToDivideAmongSlaves, meterWatchdogAlertTime
+    global maxAmpsToDivideAmongSlaves
     if(meterReadTime == 0 or now - meterReadTime <= meterWatchdogSeconds):
         return False
     with backgroundTasksLock:
@@ -542,11 +572,9 @@ def meter_watchdog(now):
             maxAmpsToDivideAmongSlaves = failSafeAmps
     log_throttled('meter-watchdog', time_now() + ": FAIL SAFE: no meter check for {:.0f}s, "
                   "limit TWCs to {}A".format(now - meterReadTime, failSafeAmps))
-    if(now - meterWatchdogAlertTime > 3600):
-        meterWatchdogAlertTime = now
-        send_alert('meter-watchdog', 'Meter check stopped',
-                   'The meter was not checked for {:.0f} s. The chargers are limited to {}A.'
-                   .format(now - meterReadTime, failSafeAmps))
+    send_alert('meter-watchdog', 'Meter check stopped',
+               'The meter was not checked for {:.0f} s. The chargers are limited to {}A.'
+               .format(now - meterReadTime, failSafeAmps))
     return True
 
 
@@ -1269,6 +1297,8 @@ webIPCdir = re.sub('/[^/]+$', '/', __file__)
 webIPCqueue = open_web_ipc_queue()
 
 
+sd_notify('READY=1')
+
 print("TWC Manager starting as fake Master with id %02X%02X and sign %02X" \
     % (ord(fakeTWCID[0:1]), ord(fakeTWCID[1:2]), ord(masterSign)))
 
@@ -1287,6 +1317,11 @@ while True:
         time.sleep(0.025)
 
         now = time.time()
+
+        # Laur3ns: tell systemd the loop runs (WatchdogSec in the service).
+        if(abs(now - timeLastWatchdogNotify) >= 1):
+            timeLastWatchdogNotify = now
+            sd_notify('WATCHDOG=1')
 
         # A real master sends 5 copies of linkready1 and linkready2 whenever
         # it starts up, which we do here.

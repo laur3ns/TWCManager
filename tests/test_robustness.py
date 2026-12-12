@@ -63,8 +63,6 @@ def test_watchdog_limits_to_failsafe(twc):
     assert twc['meter_watchdog'](now) is True
     assert twc['maxAmpsToDivideAmongSlaves'] == twc['failSafeAmps'] == 6
     assert len(twc['alerts']) == 1
-    twc['meter_watchdog'](now + 1)
-    assert len(twc['alerts']) == 1   # at most one email per hour
 
 
 def test_watchdog_keeps_lower_budget(twc):
@@ -134,3 +132,73 @@ def test_occasional_errors_never_exit():
 ])
 def test_serial_port_lost(error, lost):
     assert load_loop_functions()['serial_port_lost'](error) is lost
+
+
+# --- Item 5: systemd watchdog notify -----------------------------------------
+
+import os  # noqa: E402
+import socket  # noqa: E402
+
+
+def load_functions(names, extra=None):
+    tree = ast.parse(SOURCE.read_text())
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    ns = {'os': os, 'socket': socket, 'time': time}
+    ns.update(extra or {})
+    exec(compile(ast.Module(nodes, []), str(SOURCE), 'exec'), ns)
+    assert set(names) <= set(ns)
+    return ns
+
+
+def test_sd_notify_without_systemd(monkeypatch):
+    monkeypatch.delenv('NOTIFY_SOCKET', raising=False)
+    assert load_functions({'sd_notify'})['sd_notify']('WATCHDOG=1') is False
+
+
+def test_sd_notify_sends_to_socket(monkeypatch, tmp_path):
+    path = str(tmp_path / 'notify.sock')
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    server.bind(path)
+    try:
+        monkeypatch.setenv('NOTIFY_SOCKET', path)
+        assert load_functions({'sd_notify'})['sd_notify']('WATCHDOG=1') is True
+        assert server.recv(100) == b'WATCHDOG=1'
+    finally:
+        server.close()
+
+
+def test_service_has_watchdog():
+    unit = (SOURCE.parent / 'twcmanager.service').read_text()
+    assert 'Type=notify' in unit and 'WatchdogSec=30' in unit
+    src = SOURCE.read_text()
+    assert "sd_notify('READY=1')" in src and "sd_notify('WATCHDOG=1')" in src
+
+
+# --- Item 6: alert processes at most once per type per hour ------------------
+
+class FakeSubprocess:
+    DEVNULL = -3
+
+    def __init__(self):
+        self.started = []
+
+    def Popen(self, args, **kw):
+        self.started.append(args)
+
+
+def test_alert_process_once_per_hour(monkeypatch):
+    sub = FakeSubprocess()
+    ns = load_functions({'send_alert'}, {
+        'subprocess': sub, 'alertScript': 'twc-alert.py',
+        'alertMinInterval': 3600, 'alertLastSent': {}})
+    clock = [1000.0]
+    monkeypatch.setattr(time, 'time', lambda: clock[0])
+    for i in range(100):           # 100 calls in 100 s
+        clock[0] = 1000.0 + i
+        ns['send_alert']('failsafe', 'subject')
+    assert len(sub.started) == 1
+    ns['send_alert']('charger-3760', 'subject')   # other type: own limit
+    assert len(sub.started) == 2
+    clock[0] = 1000.0 + 3601
+    ns['send_alert']('failsafe', 'subject')
+    assert len(sub.started) == 3
