@@ -117,6 +117,7 @@ import sys
 import traceback
 import sysv_ipc
 import json
+import os
 from datetime import datetime
 import threading
 from math import sin, cos, sqrt, atan2, pi
@@ -151,7 +152,13 @@ rs485Adapter = '/dev/serial/by-id/usb-FTDI_USB-RS485_Cable_FT2URZ1S-if00-port0'
 # 100 amp breaker * 0.8 = 80 here.
 # IF YOU'RE NOT SURE WHAT TO PUT HERE, ASK THE ELECTRICIAN WHO INSTALLED YOUR
 # CHARGER.
-wiringMaxAmpsAllTWCs = 24
+# Laur3ns: wiring and RCBOs are rated for 25A.
+wiringMaxAmpsAllTWCs = 25
+
+# Laur3ns: rating of the main grid connection, per phase (3x25A). The load
+# logic uses this value to calculate how much current is left for the TWCs:
+# mainFuseAmps - highest phase current at the meter + current the TWCs draw now.
+mainFuseAmps = 25
 
 # If all your chargers share a single circuit breaker, set wiringMaxAmpsPerTWC
 # to the same value as wiringMaxAmpsAllTWCs.
@@ -161,7 +168,7 @@ wiringMaxAmpsAllTWCs = 24
 # wiringMaxAmpsAllTWCs.
 # For example, if you have two TWCs each with a 50A breaker, set
 # wiringMaxAmpsPerTWC = 50 * 0.8 = 40 and wiringMaxAmpsAllTWCs = 40 + 40 = 80.
-wiringMaxAmpsPerTWC = 16
+wiringMaxAmpsPerTWC = 25
 
 # https://teslamotorsclub.com/tmc/threads/model-s-gen2-charger-efficiency-testing.78740/#post-1844789
 # says you're using 10.85% more power (91.75/82.77=1.1085) charging at 5A vs 40A,
@@ -232,6 +239,19 @@ greenEnergyAmpsOffset = 0
 
 # Laur3ns: Read DSMR info from json
 dsmrState = '/home/pi/private/dsmr_state.json'
+
+# Laur3ns: the DSMR state file normally updates every second. If the file is
+# older than this many seconds, the data is treated as stale.
+dsmrMaxAgeSeconds = 10
+
+# Laur3ns: fail-safe current. If the meter data is missing, unreadable, invalid
+# or stale, limit all TWCs together to this value. The load logic also never
+# sets a budget below this value.
+failSafeAmps = 6
+
+# Laur3ns: the Tesla car API (owner-api password login) no longer works and is
+# not used. When False, TWCManager never contacts the Tesla API.
+carApiEnabled = False
 
 # Choose how much debugging info to output.
 # 0 is no output other than errors.
@@ -647,6 +667,16 @@ def new_slave(newSlaveID, maxAmps):
         delete_slave(slaveTWCRoundRobin[0].TWCID)
 
     return slaveTWC
+
+def lead_slave_twc():
+    # Laur3ns: the TWC that gets the minimum current when the budget is too
+    # small for all cars: the first TWC that is charging, else the first TWC.
+    for slaveTWC in slaveTWCRoundRobin:
+        if(slaveTWC.reportedAmpsActual >= 1.0):
+            return slaveTWC
+    if(len(slaveTWCRoundRobin) > 0):
+        return slaveTWCRoundRobin[0]
+    return None
 
 def delete_slave(deleteSlaveID):
     global slaveTWCs, slaveTWCRoundRobin
@@ -1259,7 +1289,11 @@ def background_tasks_thread():
             print(time_now() + ': background_tasks_thread - {} '.format(task['cmd']))
 
 
-        if(task['cmd'] == 'charge'):
+        if(task['cmd'] in ('charge', 'carApiEmailPassword') and not carApiEnabled):
+            # Laur3ns: Tesla car API is disabled. Ignore the task.
+            if(debugLevel >= 10):
+                print(time_now() + ': Tesla car API disabled, ignore ' + task['cmd'])
+        elif(task['cmd'] == 'charge'):
             # car_api_charge does nothing if it's been under 60 secs since it
             # was last used so we shouldn't have to worry about calling this
             # too frequently.
@@ -1279,90 +1313,106 @@ def background_tasks_thread():
         # in the queue are done.
         backgroundTasksQueue.task_done()
 
-def check_green_energy():
-    global debugLevel, wiringMaxAmpsAllTWCs, maxAmpsToDivideAmongSlaves, greenEnergyAmpsOffset, \
-           minAmpsPerTWC, backgroundTasksLock, dsmrState
+def read_dsmr_current_max():
+    # Laur3ns: read the highest phase current from the DSMR state file.
+    # Returns the current in amps, or None if the data is missing, unreadable,
+    # invalid or stale. The caller must then use failSafeAmps.
+    global dsmrState, dsmrMaxAgeSeconds
 
-    # I check solar panel generation using an API exposed by The
-    # Energy Detective (TED). It's a piece of hardware available
-    # at http://www. theenergydetective.com
-    # You may also be able to find a way to query a solar system
-    # on the roof using an API provided by your solar installer.
-    # Most of those systems only update the amount of power the
-    # system is producing every 15 minutes at most, but that's
-    # fine for tweaking your car charging.
-    #
-    # In the worst case, you could skip finding realtime green
-    # energy data and simply direct the car to charge at certain
-    # rates at certain times of day that typically have certain
-    # levels of solar or wind generation. To do so, use the hour
-    # and min variables as demonstrated just above this line:
-    #   backgroundTasksQueue.put({'cmd':'checkGreenEnergy')
-    #
-    # The curl command used below can be used to communicate
-    # with almost any web API, even ones that require POST
-    # values or authentication. The -s option prevents curl from
-    # displaying download stats. -m 60 prevents the whole
-    # operation from taking over 60 seconds.
-    # Nicer82: Adjusted this to work with an energy monitor. The available power = the last measured volume on the mains point (Usage - Supply).
-    newMaxAmpsToDivideAmongSlaves = 0.0
-
-    attempts = 3
-    state = False
-    while attempts:
+    state = None
+    for attempt in range(3):
         try:
+            age = time.time() - os.path.getmtime(dsmrState)
             with open(dsmrState, 'r') as infile:
                 state = json.load(infile)
             break
-        except:
+        except Exception as e:
+            lastError = e
             time.sleep(0.5)
-            attempts -= 1
+
+    if(state is None):
+        print(time_now() + ": ERROR: Cannot read {}: {}".format(dsmrState, lastError))
+        return None
+
+    if(age > dsmrMaxAgeSeconds):
+        print(time_now() + ": ERROR: {} is stale ({:.0f}s old, limit {}s)".format(
+              dsmrState, age, dsmrMaxAgeSeconds))
+        return None
+
+    try:
+        current_max = float(state['state']['current_max'])
+    except (KeyError, TypeError, ValueError) as e:
+        print(time_now() + ": ERROR: No valid state.current_max in {}: {}".format(dsmrState, e))
+        return None
+
+    if(math.isnan(current_max) or current_max < 0):
+        print(time_now() + ": ERROR: Invalid current_max {} in {}".format(current_max, dsmrState))
+        return None
+
+    return current_max
 
 
-    if (not state):
-        print ("Error reading {} file".format(dsmrState))
-        return
+def calc_max_amps_to_divide(current_max, current_amps_actual_all_twcs):
+    # Laur3ns: current left for the TWCs on the most loaded phase. Never more
+    # than the TWC wiring can handle, never less than failSafeAmps.
+    # Returns None if current_max is None (no valid meter data).
+    if(current_max is None):
+        return None
+    available = mainFuseAmps - current_max + current_amps_actual_all_twcs
+    return max(failSafeAmps, min(wiringMaxAmpsAllTWCs, available))
 
-    # Check max current versus fuse rating
-    current_max = state['state']['current_max']
-    if current_max > wiringMaxAmpsAllTWCs:
-        print ("ERROR: Current: {}A > wiringMaxAmpsAllTWCs: {}A".format(current_max, wiringMaxAmpsAllTWCs))
 
+# Laur3ns: time when we first saw more current available than the current
+# budget. Increases are applied only after increaseDelaySeconds, decreases at
+# once.
+increaseDelaySeconds = 10
+timeIncreaseFirstSeen = 0
+
+def check_green_energy():
+    # Laur3ns: this no longer checks green energy. It limits TWC charging so the
+    # house plus the TWCs stay below the main fuse rating, using the DSMR meter.
+    # Fail safe: if the meter data is missing, invalid or stale, set the budget
+    # to failSafeAmps.
+    global debugLevel, maxAmpsToDivideAmongSlaves, backgroundTasksLock, \
+           timeIncreaseFirstSeen
+
+    current_max = read_dsmr_current_max()
     current_amps_actual_all_twcs = total_amps_actual_all_twcs()
+    newMaxAmpsToDivideAmongSlaves = calc_max_amps_to_divide(current_max, current_amps_actual_all_twcs)
 
-    newMaxAmpsToDivideAmongSlaves = min(wiringMaxAmpsAllTWCs, wiringMaxAmpsAllTWCs - current_max + current_amps_actual_all_twcs)
-
-    if(debugLevel >= 1):
-        print(time_now() + ": Setting newMaxAmpsToDivideAmongSlaves ({}) = wiringMaxAmpsAllTWCs ({}) - current_max ({}) + current_amps_actual_all_twcs ({})".format(newMaxAmpsToDivideAmongSlaves, wiringMaxAmpsAllTWCs, current_max, current_amps_actual_all_twcs))
-
-#    except Exception as e:
-#        print(time_now() + " ERROR: Can't fetch data from energy monitor database {} on {}:{}".format(emDatabase,emHost,emPort))
-#        print(e)
-#        newMaxAmpsToDivideAmongSlaves = 0.0
-
-    # Laur3ns: If we have more power available than we're currently using, we can increase the charge rate.
-    if(newMaxAmpsToDivideAmongSlaves - maxAmpsToDivideAmongSlaves > 1):
-        if(debugLevel >= 2):
-            print(time_now() + ": WARNING: We have more power available than we're currently using.  We can increase the charge rate after 30s delay.")
-        time.sleep(10)
-
-    # Laur3ns: If we have less power available than we're currently using, we need to decrease the charge rate.
-    if(newMaxAmpsToDivideAmongSlaves < maxAmpsToDivideAmongSlaves):
-        if(debugLevel >= 2):
-            print(time_now() + ": WARNING: We have less power available than we're currently using.  We need to decrease the charge rate.")
-
-    if(newMaxAmpsToDivideAmongSlaves):
-        # Use backgroundTasksLock to prevent changing maxAmpsToDivideAmongSlaves
-        # if the main thread is in the middle of examining and later using
-        # that value.
-        backgroundTasksLock.acquire()
-
-        #Nicer82: I don't use greenEnergyAmpsOffset because we look at the actual home consumption from energy monitor
-        maxAmpsToDivideAmongSlaves = newMaxAmpsToDivideAmongSlaves
-
-        backgroundTasksLock.release()
+    if(newMaxAmpsToDivideAmongSlaves is None):
+        newMaxAmpsToDivideAmongSlaves = failSafeAmps
+        timeIncreaseFirstSeen = 0
+        print(time_now() + ": FAIL SAFE: no valid meter data, limit TWCs to {}A".format(failSafeAmps))
     else:
-        print(time_now() + ": ERROR: Can't determine current solar generation")
+        if(current_max > mainFuseAmps):
+            print(time_now() + ": WARNING: highest phase current {}A > mainFuseAmps {}A".format(
+                  current_max, mainFuseAmps))
+        if(debugLevel >= 1):
+            print(time_now() + ": newMaxAmpsToDivideAmongSlaves ({}) = mainFuseAmps ({}) - current_max ({}) + current_amps_actual_all_twcs ({}), limits {}-{}A".format(
+                  newMaxAmpsToDivideAmongSlaves, mainFuseAmps, current_max,
+                  current_amps_actual_all_twcs, failSafeAmps, wiringMaxAmpsAllTWCs))
+
+        if(newMaxAmpsToDivideAmongSlaves - maxAmpsToDivideAmongSlaves > 1):
+            # More than 1A extra is available. Wait increaseDelaySeconds before
+            # we increase, so short dips in house load do not cause oscillation.
+            # Decreases and small increases are applied at once.
+            now = time.time()
+            if(timeIncreaseFirstSeen == 0):
+                timeIncreaseFirstSeen = now
+            if(now - timeIncreaseFirstSeen < increaseDelaySeconds):
+                if(debugLevel >= 2):
+                    print(time_now() + ": More current available, increase after {}s delay".format(
+                          increaseDelaySeconds))
+                return
+        timeIncreaseFirstSeen = 0
+
+    # Use backgroundTasksLock to prevent changing maxAmpsToDivideAmongSlaves
+    # if the main thread is in the middle of examining and later using
+    # that value.
+    backgroundTasksLock.acquire()
+    maxAmpsToDivideAmongSlaves = newMaxAmpsToDivideAmongSlaves
+    backgroundTasksLock.release()
 
 #
 # End functions
@@ -1846,7 +1896,8 @@ class TWCSlave:
         if(len(overrideMasterHeartbeatData) >= 7):
             self.masterHeartbeatData = overrideMasterHeartbeatData
 
-        if(self.protocolVersion == 2):
+        if(self.protocolVersion == 2 and carApiEnabled):
+            # Laur3ns: only when the Tesla car API is enabled.
             # TODO: Start and stop charging using protocol 2 commands to TWC
             # instead of car api if I ever figure out how.
             if(self.lastAmpsOffered == 0 and self.reportedAmpsActual > 4.0):
@@ -2109,6 +2160,17 @@ class TWCSlave:
                           + " / numCarsCharging " + str(numCarsCharging)
                           + " < minAmpsToOffer " + str(minAmpsToOffer))
                 desiredAmpsOffered = 0
+
+                # Laur3ns: never go below the minimum. If the budget is enough
+                # for one car but not for all, give minAmpsToOffer to one
+                # lead TWC and pause the others. The lead TWC is the first TWC
+                # that is charging, or the first TWC if none is charging.
+                if(maxAmpsToDivideAmongSlaves >= minAmpsToOffer
+                   and lead_slave_twc() is self):
+                    if(debugLevel >= 10):
+                        print("desiredAmpsOffered set to " + str(minAmpsToOffer)
+                              + " because this TWC is the lead TWC")
+                    desiredAmpsOffered = minAmpsToOffer
 
             if(
                    self.lastAmpsOffered > 0
