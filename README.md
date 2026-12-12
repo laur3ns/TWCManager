@@ -13,3 +13,6 @@ See **TWCManager Installation.pdf** for how to install and use.
 - Auto-update: `twc-update.timer` checks GitHub every minute and runs `update-twc.sh --auto` when there is a new commit. If TWCManager does not run, or charger 3760 or 0861 does not reply within 30 s, the previous version is deployed again. Log: `journalctl -u twc-update`. Stop: `sudo systemctl disable --now twc-update.timer`.
 - Tests: `pip install -r requirements-dev.txt && pytest tests` (no hardware needed). GitHub Actions runs them with lint and PHP/shell syntax checks on every PR.
 - Email alerts (`twc-alert.py`, Resend API): update rolled back or failed, fail safe active for more than 5 minutes, a charger that stops replying, TWCManager stopping by itself. At most one email per type per hour. Settings in `/home/pi/private/twc-alert.conf` (not in Git): `RESEND_API_KEY`, `ALERT_FROM`, `ALERT_TO`. Test: `python3 /home/pi/scripts/twc/twc-alert.py test`.
+
+## Protocol notes
+See [docs/PROTOCOL.md](docs/PROTOCOL.md) for the RS-485 load sharing protocol notes.
