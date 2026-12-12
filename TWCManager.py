@@ -1372,15 +1372,23 @@ def calc_max_amps_to_divide(current_max, current_amps_actual_all_twcs):
 increaseDelaySeconds = 10
 timeIncreaseFirstSeen = 0
 
+# Laur3ns: last meter result, for the web interface.
+meterFailSafe = False
+meterCurrentMax = None
+meterReadTime = 0
+
 def check_green_energy():
     # Laur3ns: this no longer checks green energy. It limits TWC charging so the
     # house plus the TWCs stay below the main fuse rating, using the DSMR meter.
     # Fail safe: if the meter data is missing, invalid or stale, set the budget
     # to failSafeAmps.
     global debugLevel, maxAmpsToDivideAmongSlaves, backgroundTasksLock, \
-           timeIncreaseFirstSeen
+           timeIncreaseFirstSeen, meterFailSafe, meterCurrentMax, meterReadTime
 
     current_max = read_dsmr_current_max()
+    meterFailSafe = (current_max is None)
+    meterCurrentMax = current_max
+    meterReadTime = time.time()
     current_amps_actual_all_twcs = total_amps_actual_all_twcs()
     newMaxAmpsToDivideAmongSlaves = calc_max_amps_to_divide(current_max, current_amps_actual_all_twcs)
 
@@ -2597,6 +2605,15 @@ ser = serial.Serial(rs485Adapter, baud, timeout=0)
 
 load_settings()
 
+# Laur3ns: scheduled power, fixed non-scheduled power and 1-day charge bypass
+# the meter logic, so they are disabled. Reset any values from an old
+# settings file so the meter logic always controls the TWCs.
+if(nonScheduledAmpsMax != -1 or scheduledAmpsMax != -1):
+    print("Reset nonScheduledAmpsMax and scheduledAmpsMax from settings file to -1 (meter logic only)")
+nonScheduledAmpsMax = -1
+scheduledAmpsMax = -1
+hourResumeTrackGreenEnergy = -1
+
 
 # Create a background thread to handle tasks that take too long on the main
 # thread.  For a primer on threads in Python, see:
@@ -2767,7 +2784,38 @@ while True:
                                        ", time " + str(webMsgTime) + ", type " + str(webMsgType))
                 webResponseMsg = ''
                 numPackets = 0
-                if(webMsg == b'getStatus'):
+                if(webMsg in (b'chargeNow', b'chargeNowCancel')
+                   or webMsg[0:20] == b'setNonScheduledAmps='
+                   or webMsg[0:17] == b'setScheduledAmps='
+                   or webMsg[0:30] == b'setResumeTrackGreenEnergyTime='
+                   or webMsg[0:16] == b'carApiEmailPass'):
+                    # Laur3ns: these bypass the meter logic or use the Tesla
+                    # car API. They are disabled.
+                    print(time_now() + ": Ignored disabled web command: " + str(webMsg.split(b"=")[0]))
+                elif(webMsg == b'getStatusJson'):
+                    # Laur3ns: status for the web interface, as JSON.
+                    webResponseMsg = json.dumps({
+                        'time': round(now),
+                        'maxAmpsToDivide': round(maxAmpsToDivideAmongSlaves, 2),
+                        'mainFuseAmps': mainFuseAmps,
+                        'wiringMaxAmpsAllTWCs': wiringMaxAmpsAllTWCs,
+                        'wiringMaxAmpsPerTWC': wiringMaxAmpsPerTWC,
+                        'failSafeAmps': failSafeAmps,
+                        'minBudgetAmps': minBudgetAmps,
+                        'meterFailSafe': meterFailSafe,
+                        'meterCurrentMax': meterCurrentMax,
+                        'meterReadAge': round(now - meterReadTime) if meterReadTime else None,
+                        'twcs': [{
+                            'id': "%02X%02X" % (t.TWCID[0], t.TWCID[1]),
+                            'maxAmps': t.maxAmps,
+                            'ampsActual': round(t.reportedAmpsActual, 2),
+                            'ampsOffered': round(t.lastAmpsOffered, 2),
+                            'state': t.reportedState,
+                            'lastSeen': round(now - t.timeLastRx),
+                        } for t in slaveTWCRoundRobin],
+                    }, separators=(',', ':'))
+                    numPackets = math.ceil(len(webResponseMsg) / 290)
+                elif(webMsg == b'getStatus'):
                     needCarApiBearerToken = False
                     if(carApiBearerToken == ''):
                         for i in range(0, len(slaveTWCRoundRobin)):
@@ -2881,7 +2929,7 @@ while True:
                         + ', debugLevel=' + str(debugLevel)
                         + '\n')
                     webResponseMsg += (
-                        'carApiStopAskingToStartCharging=' + str(carApiStopAskingToStartCharging)
+                        'carApiEnabled=' + str(carApiEnabled)
                         + '\ncarApiLastStartOrStopChargeTime=' + str(time.strftime("%m-%d-%y %H:%M:%S", time.localtime(carApiLastStartOrStopChargeTime)))
                         + '\ncarApiLastErrorTime=' + str(time.strftime("%m-%d-%y %H:%M:%S", time.localtime(carApiLastErrorTime)))
                         + '\ncarApiTokenExpireTime=' + str(time.strftime("%m-%d-%y %H:%M:%S", time.localtime(carApiTokenExpireTime)))
