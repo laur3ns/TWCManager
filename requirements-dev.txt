@@ -1,0 +1,3 @@
+# Test and lint tools for CI
+pytest
+flake8

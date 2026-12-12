@@ -7,8 +7,8 @@
 #
 # One run is enough: if this script itself changed in Git, it installs the
 # new version of itself and runs that version.
-# If the service does not run after an update, the previous version is
-# deployed again and the new commit is skipped until a newer one arrives.
+# If the service does not run, or a charger does not reply within 30 s,
+# after an update, the previous version is deployed again and the new commit is skipped until a newer one arrives.
 
 GIT_DIR=/home/pi/scripts/git/TWCManager
 APP_DIR=/home/pi/scripts/twc
@@ -16,7 +16,12 @@ WEB_DIR=/var/www/html
 SELF="$APP_DIR/update-twc.sh"
 BAD_COMMIT_FILE=/home/pi/scripts/twc-bad-commit
 LOCK_FILE=/tmp/twc-update.lock
+ALERT="$APP_DIR/twc-alert.py"
 BRANCH=master
+# TWC IDs that must reply after an update (3760 = Left, 0861 = Right).
+# Leave empty to skip this check.
+CHARGER_IDS="3760 0861"
+CHARGER_TIMEOUT=30
 
 AUTO=0
 AFTER_PULL=0
@@ -28,6 +33,9 @@ for arg in "$@"; do
 done
 
 log() { echo "update-twc: $*"; }
+
+# alert <type> <subject> <body>: email via twc-alert.py (max 1 per hour per type).
+alert() { python3 "$ALERT" "$@" || true; }
 
 confirm() {
     read -r -p "${1:-Are you sure? [y/N]} " response
@@ -48,7 +56,7 @@ deploy() {
      --exclude=TWCManager.log \
      --exclude=__pycache__ \
      "$GIT_DIR/" "$APP_DIR/" || return 1
-    chmod +x "$APP_DIR/TWCManager.py" "$APP_DIR/twcmanagerctl" "$APP_DIR/update-twc.sh"
+    chmod +x "$APP_DIR/TWCManager.py" "$APP_DIR/twcmanagerctl" "$APP_DIR/update-twc.sh" "$APP_DIR/twc-alert.py"
 
     # Web interface: copy HTML/ to the web server root. Files with the same
     # name are overwritten; the old version of each overwritten file is kept
@@ -78,13 +86,38 @@ deploy() {
         sleep 2
     fi
 
+    RESTART_TS=$(date '+%Y-%m-%d %H:%M:%S')
     sudo systemctl restart twcmanager
 }
 
-# Return 0 if the service is running and did not restart for 20 seconds.
+# Return 0 if all chargers in CHARGER_IDS replied within CHARGER_TIMEOUT
+# seconds after the restart (seen in the TWCManager log).
+chargers_reply() {
+    local waited=0 id missing
+    while true; do
+        missing=""
+        for id in $CHARGER_IDS; do
+            journalctl -u twcmanager --since "$RESTART_TS" -o cat 2>/dev/null \
+                | grep -E "SHB $id|TWC $id is ready to link" -q || missing="$missing $id"
+        done
+        [ -z "$missing" ] && return 0
+        if [ $waited -ge "$CHARGER_TIMEOUT" ]; then
+            HEALTH_REASON="No reply from charger(s):$missing within ${CHARGER_TIMEOUT} s."
+            log "$HEALTH_REASON"
+            return 1
+        fi
+        sleep 2
+        waited=$((waited + 2))
+    done
+}
+
+# Return 0 if the service is running, did not restart for 20 seconds, and
+# all chargers replied.
 service_healthy() {
     local before after
+    HEALTH_REASON="TWCManager did not run for 20 s without a restart."
     before=$(systemctl show -p NRestarts --value twcmanager)
+    chargers_reply || return 1
     sleep 20
     after=$(systemctl show -p NRestarts --value twcmanager)
     systemctl is-active --quiet twcmanager && [ "$before" = "$after" ]
@@ -135,16 +168,24 @@ main() {
         exit 0
     fi
 
-    log "ERROR: update to $new failed or TWCManager does not run."
+    log "ERROR: update to $new failed or TWCManager does not run. ${HEALTH_REASON:-}"
     if [ -n "$prev" ] && [ "$prev" != "$new" ]; then
         log "Rolling back to $prev."
         echo "$new" > "$BAD_COMMIT_FILE"
+        local reason="${HEALTH_REASON:-Deploy failed.}"
         git reset -q --hard "$prev"
+        HEALTH_REASON=""
         if deploy && service_healthy; then
             log "Rollback done. Commit $new is skipped until a newer commit arrives."
+            alert rollback "Update rolled back" "Update to commit $new failed: $reason
+The previous version ($prev) runs again. Commit $new is skipped until a newer commit arrives."
         else
             log "ERROR: rollback also failed. Check: twcmanagerctl log"
+            alert update-failed "Update and rollback failed" "Update to commit $new failed: $reason
+The rollback to $prev also failed: ${HEALTH_REASON:-deploy failed}. Check on the Pi: twcmanagerctl log"
         fi
+    else
+        alert update-failed "Update failed" "Update to commit $new failed: ${HEALTH_REASON:-deploy failed}. Check on the Pi: twcmanagerctl log"
     fi
     exit 1
 }
