@@ -9,7 +9,12 @@ After=network.target
 StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+# notify: TWCManager.py tells systemd when it is ready and then sends a
+# watchdog signal from its main loop. Without a signal for WatchdogSec,
+# systemd stops it and starts it again (Restart=always).
+Type=notify
+NotifyAccess=main
+WatchdogSec=30
 User=pi
 Group=pi
 SupplementaryGroups=dialout

@@ -33,7 +33,6 @@ SETTINGS = {
     'timeIncreaseFirstSeen', 'meterFailSafe', 'meterCurrentMax',
     'meterReadTime', 'lastPrintedBudget', 'logThrottleTimes',
     'meterFailSafeSince', 'failSafeAlertSeconds', 'meterWatchdogSeconds',
-    'meterWatchdogAlertTime',
 }
 
 
