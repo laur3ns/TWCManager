@@ -1,0 +1,28 @@
+# systemd service for TWCManager.
+# Installed by update-twc.sh to /etc/systemd/system/twcmanager.service.
+# Logs go to the system journal (and to /var/log/syslog if rsyslog is
+# installed). View them with: twcmanagerctl log
+
+[Unit]
+Description=TWCManager (Tesla Wall Connector load control)
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+SupplementaryGroups=dialout
+WorkingDirectory=/home/pi/scripts/twc
+# -u: unbuffered output, so log lines appear at once.
+ExecStart=/usr/bin/python3 -u /home/pi/scripts/twc/TWCManager.py
+# Restart automatically if the app stops or crashes.
+Restart=always
+RestartSec=5
+# SIGINT lets TWCManager.py finish background tasks before it exits.
+KillSignal=SIGINT
+TimeoutStopSec=15
+SyslogIdentifier=twcmanager
+
+[Install]
+WantedBy=multi-user.target

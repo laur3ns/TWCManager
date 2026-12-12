@@ -10,6 +10,18 @@ $resp = ipcQuery('getStatusJson', true);
 if ($resp !== null) {
     $out['app'] = json_decode($resp, true);
 }
+if (is_array($out['app']) && isset($out['app']['twcs'])) {
+    // Add display names and sort the chargers in the order of $chargerNames.
+    $order = array_flip(array_keys($chargerNames));
+    foreach ($out['app']['twcs'] as &$t) {
+        $t['name'] = $chargerNames[$t['id']] ?? ('Charger ' . $t['id']);
+        $t['sort'] = $order[$t['id']] ?? 99;
+    }
+    unset($t);
+    usort($out['app']['twcs'], function ($a, $b) {
+        return [$a['sort'], $a['id']] <=> [$b['sort'], $b['id']];
+    });
+}
 if ($out['app'] === null) {
     $out['ok'] = false;
     $out['error'] = 'No response from TWCManager.py. Is it running?';

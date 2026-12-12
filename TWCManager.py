@@ -253,6 +253,11 @@ failSafeAmps = 6
 # 0 = when less than 6A is available, offer 0A and pause charging.
 minBudgetAmps = 0
 
+# Laur3ns: most current offered to a TWC with no car drawing current. Some
+# cars check the offered current when they plan a charge, so 16A (11kW on
+# three phases) is used. Always limited by the available budget.
+idleOfferAmps = 16
+
 # Laur3ns: the Tesla car API (owner-api password login) no longer works and is
 # not used. When False, TWCManager never contacts the Tesla API.
 carApiEnabled = False
@@ -309,6 +314,16 @@ slaveSign = bytearray(b'\x88')
 #
 # Begin functions
 #
+
+# Laur3ns: print a message at most once per interval for each key, so
+# repeated warnings do not flood the log.
+logThrottleTimes = {}
+
+def log_throttled(key, msg, interval=60):
+    now = time.time()
+    if(now - logThrottleTimes.get(key, 0) >= interval):
+        logThrottleTimes[key] = now
+        print(msg)
 
 def time_now():
     global displayMilliseconds
@@ -1335,22 +1350,23 @@ def read_dsmr_current_max():
             time.sleep(0.5)
 
     if(state is None):
-        print(time_now() + ": ERROR: Cannot read {}: {}".format(dsmrState, lastError))
+        log_throttled('meter', time_now() + ": ERROR: Cannot read {}: {}".format(dsmrState, lastError))
         return None
 
     if(age > dsmrMaxAgeSeconds):
-        print(time_now() + ": ERROR: {} is stale ({:.0f}s old, limit {}s)".format(
+        log_throttled('meter', time_now() + ": ERROR: {} is stale ({:.0f}s old, limit {}s)".format(
               dsmrState, age, dsmrMaxAgeSeconds))
         return None
 
     try:
         current_max = float(state['state']['current_max'])
     except (KeyError, TypeError, ValueError) as e:
-        print(time_now() + ": ERROR: No valid state.current_max in {}: {}".format(dsmrState, e))
+        log_throttled('meter', time_now() + ": ERROR: No valid state.current_max in {}: {}".format(dsmrState, e))
         return None
 
-    if(math.isnan(current_max) or current_max < 0):
-        print(time_now() + ": ERROR: Invalid current_max {} in {}".format(current_max, dsmrState))
+    # Negative values mean export (home battery or solar), which is valid.
+    if(math.isnan(current_max) or current_max < -100 or current_max > 200):
+        log_throttled('meter', time_now() + ": ERROR: Invalid current_max {} in {}".format(current_max, dsmrState))
         return None
 
     return current_max
@@ -1376,6 +1392,7 @@ timeIncreaseFirstSeen = 0
 meterFailSafe = False
 meterCurrentMax = None
 meterReadTime = 0
+lastPrintedBudget = -100
 
 def check_green_energy():
     # Laur3ns: this no longer checks green energy. It limits TWC charging so the
@@ -1383,7 +1400,8 @@ def check_green_energy():
     # Fail safe: if the meter data is missing, invalid or stale, set the budget
     # to failSafeAmps.
     global debugLevel, maxAmpsToDivideAmongSlaves, backgroundTasksLock, \
-           timeIncreaseFirstSeen, meterFailSafe, meterCurrentMax, meterReadTime
+           timeIncreaseFirstSeen, meterFailSafe, meterCurrentMax, meterReadTime, \
+           lastPrintedBudget
 
     current_max = read_dsmr_current_max()
     meterFailSafe = (current_max is None)
@@ -1395,13 +1413,16 @@ def check_green_energy():
     if(newMaxAmpsToDivideAmongSlaves is None):
         newMaxAmpsToDivideAmongSlaves = failSafeAmps
         timeIncreaseFirstSeen = 0
-        print(time_now() + ": FAIL SAFE: no valid meter data, limit TWCs to {}A".format(failSafeAmps))
+        log_throttled('failsafe', time_now() + ": FAIL SAFE: no valid meter data, limit TWCs to {}A".format(failSafeAmps))
     else:
         if(current_max > mainFuseAmps):
-            print(time_now() + ": WARNING: highest phase current {}A > mainFuseAmps {}A".format(
+            log_throttled('overfuse', time_now() + ": WARNING: highest phase current {}A > mainFuseAmps {}A".format(
                   current_max, mainFuseAmps))
-        if(debugLevel >= 1):
-            print(time_now() + ": newMaxAmpsToDivideAmongSlaves ({}) = mainFuseAmps ({}) - current_max ({}) + current_amps_actual_all_twcs ({}), limits {}-{}A".format(
+        # Print the budget only when it changes by more than 0.5A, or at
+        # debug level 2 and higher.
+        if(debugLevel >= 2 or abs(newMaxAmpsToDivideAmongSlaves - lastPrintedBudget) > 0.5):
+            lastPrintedBudget = newMaxAmpsToDivideAmongSlaves
+            print(time_now() + ": Budget {:.1f}A = fuse {}A - highest phase {:.2f}A + chargers {:.2f}A (limits {}-{}A)".format(
                   newMaxAmpsToDivideAmongSlaves, mainFuseAmps, current_max,
                   current_amps_actual_all_twcs, minBudgetAmps, wiringMaxAmpsAllTWCs))
 
@@ -2100,6 +2121,16 @@ class TWCSlave:
         if(desiredAmpsOffered > fairShareAmps):
             desiredAmpsOffered = fairShareAmps
 
+        # Laur3ns: a TWC with no car drawing current gets at most
+        # idleOfferAmps (never less than the TWC minimum). Without this,
+        # every idle TWC is offered the full budget, so two cars that start
+        # at the same time can draw up to twice the budget. When the car
+        # draws current, the TWC counts as charging and gets its full share
+        # at the next heartbeat (about 1-2 s later).
+        idleCap = max(idleOfferAmps, self.minAmpsTWCSupports)
+        if(self.reportedAmpsActual < 1.0 and desiredAmpsOffered > idleCap):
+            desiredAmpsOffered = idleCap
+
         if(debugLevel >= 10):
             print("desiredAmpsOffered reduced from " + str(maxAmpsToDivideAmongSlaves)
                   + " to " + str(desiredAmpsOffered)
@@ -2481,8 +2512,9 @@ class TWCSlave:
                     # 'if(maxAmpsToDivideAmongSlaves / numCarsCharging > minAmpsToOffer):'
                     self.lastAmpsOffered = self.minAmpsTWCSupports
 
-                print("WARNING: Offering slave TWC %02X%02X %.1fA instead of " \
-                    "%.1fA to avoid overloading wiring shared by all TWCs." % (
+                log_throttled('wiring%02X%02X' % (self.TWCID[0], self.TWCID[1]),
+                    time_now() + ": Offering slave TWC %02X%02X %.1fA instead of " \
+                    "%.1fA to stay within wiringMaxAmpsAllTWCs." % (
                     self.TWCID[0], self.TWCID[1], self.lastAmpsOffered, desiredAmpsOffered))
 
             if(self.lastAmpsOffered > self.wiringMaxAmps):
@@ -2773,7 +2805,9 @@ while True:
                 webMsgID = unpacked[1]
                 webMsg = webMsgRaw[0][6:len(webMsgRaw[0])]
 
-                if(debugLevel >= 1):
+                # Laur3ns: status polls from the web page arrive every 5 s,
+                # so only log them at debug level 2 and higher.
+                if(debugLevel >= 2 or (debugLevel >= 1 and webMsg not in (b'getStatus', b'getStatusJson'))):
                     webMsgRedacted = webMsg
 
                     # Hide car password in web request to send password to Tesla

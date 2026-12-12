@@ -50,8 +50,8 @@
         app.twcs.forEach(function (t, i) {
             var c = CHARGER_COLOURS[i % CHARGER_COLOURS.length];
             used += t.ampsActual;
-            segs += '<div class="seg ' + c + '" style="width:' + pct(t.ampsActual, cap) + '%" title="Charger ' + (i + 1) + ': ' + fmt(t.ampsActual) + ' A"></div>';
-            legend += '<li><span class="sw ' + c + '"></span>Charger ' + (i + 1) + ' <strong>' + fmt(t.ampsActual) + ' A</strong></li>';
+            segs += '<div class="seg ' + c + '" style="width:' + pct(t.ampsActual, cap) + '%" title="' + esc(t.name) + ': ' + fmt(t.ampsActual) + ' A"></div>';
+            legend += '<li><span class="sw ' + c + '"></span>' + esc(t.name) + ' <strong>' + fmt(t.ampsActual) + ' A</strong></li>';
         });
         var free = Math.max(0, budget - used);
         segs += '<div class="seg free" style="width:' + pct(free, cap) + '%"></div>';
@@ -78,7 +78,7 @@
             html += '<article class="card charger ' + cls + '">' +
                 '<img src="twc.png" alt="" class="charger-img">' +
                 '<div class="charger-body">' +
-                '<div class="card-head"><h2><span class="sw ' + c + '"></span>Charger ' + (i + 1) + '</h2>' +
+                '<div class="card-head"><h2><span class="sw ' + c + '"></span>' + esc(t.name) + '</h2>' +
                 '<span class="meta">ID ' + esc(t.id) + '</span></div>' +
                 '<div class="pill ' + cls + '">' + label + '</div>' +
                 '<div class="charger-amps"><span class="big">' + fmt(t.ampsActual) + '</span><span class="unit">A drawn</span></div>' +

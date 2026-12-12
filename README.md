@@ -4,3 +4,9 @@ TWCManager lets you control the amount of power delivered by a Tesla Wall Connec
 Due to hardware limitations, TWCManager will not work with Tesla's older High Power Wall Connectors (HPWCs) that were discontinued around April 2016.
 
 See **TWCManager Installation.pdf** for how to install and use.
+
+## Running on the Pi (laur3ns variant)
+
+- TWCManager runs as the systemd service `twcmanager` (user `pi`) and restarts automatically.
+- `twcmanagerctl {start|stop|restart|status|log}` controls the service. `log` follows the journal.
+- `update-twc.sh` pulls from GitHub, installs the app, the web interface (`/var/www/html`) and the service, and restarts it. One run is enough.
