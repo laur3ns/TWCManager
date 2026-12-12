@@ -22,6 +22,8 @@ BRANCH=master
 # Leave empty to skip this check.
 CHARGER_IDS="3760 0861"
 CHARGER_TIMEOUT=30
+# Most seconds for one git network command.
+GIT_TIMEOUT=60
 
 AUTO=0
 AFTER_PULL=0
@@ -156,14 +158,16 @@ main() {
         if [ $AUTO -eq 1 ]; then
             # Cheap check: compare the GitHub commit with the local one.
             local remote
-            remote=$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)
-            [ -z "$remote" ] && { log "Cannot reach GitHub."; exit 0; }
+            # timeout: a hung network must not hold the lock (and stop all
+            # later updates).
+            remote=$(timeout "$GIT_TIMEOUT" git ls-remote origin "refs/heads/$BRANCH" | cut -f1)
+            [ -z "$remote" ] && { log "Cannot reach GitHub (or no reply within ${GIT_TIMEOUT} s)."; exit 0; }
             [ "$remote" = "$(git rev-parse HEAD)" ] && exit 0
             [ "$remote" = "$(cat "$BAD_COMMIT_FILE" 2>/dev/null)" ] && exit 0
             log "New commit on GitHub: $remote"
         fi
 
-        git fetch -q origin "$BRANCH" || exit 1
+        timeout "$GIT_TIMEOUT" git fetch -q origin "$BRANCH" || { log "git fetch failed or GitHub did not reply within ${GIT_TIMEOUT} s."; exit 1; }
         if [ $AUTO -eq 0 ]; then
             git diff --name-only HEAD "origin/$BRANCH"
             confirm || exit 1
