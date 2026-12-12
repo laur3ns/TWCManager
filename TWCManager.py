@@ -372,6 +372,12 @@ def serial_port_lost(e):
             and e.errno in (errno.EIO, errno.ENXIO, errno.ENODEV, errno.EBADF))
 
 
+def msg_length_ok(msg):
+    # Length after unescaping, with checksum: 14 (protocol 1), 16 (protocol
+    # 2) or 20 (reports of firmware 4.5.3 and newer).
+    return len(msg) in (14, 16, 20)
+
+
 def delete_slave(deleteSlaveID):
     global slaveTWCs, slaveTWCRoundRobin
 
@@ -1610,7 +1616,10 @@ while True:
             # trailing C0 bytes, the messages we know about are always 14 bytes
             # long in original TWCs, or 16 bytes in newer TWCs (protocolVersion
             # == 2).
-            if(len(msg) != 14 and len(msg) != 16):
+            # Laur3ns (from upstream 7fb019a): firmware 4.5.3 and newer sends
+            # FD EB (kWh and voltage report), FD ED, FD EE, FD EF, FD F1 and
+            # FB A4 messages of length 20. Our chargers run firmware 4.5.10.
+            if(not msg_length_ok(msg)):
                 print(time_now() + ": ERROR: Ignoring message of unexpected length %d: %s" % \
                        (len(msg), hex_str(msg)))
                 continue
@@ -1787,7 +1796,9 @@ while True:
                 print(time_now() + " ERROR: TWC is set to Master mode so it can't be controlled by TWCManager.  " \
                        "Search installation instruction PDF for 'rotary switch' and set " \
                        "switch so its arrow points to F on the dial.")
-            if(foundMsgMatch == False):
+            # Laur3ns: unknown 20-byte messages (newer firmware reports) are
+            # normal; log them only at debug level 2 and higher.
+            if(foundMsgMatch == False and (len(msg) != 20 or debugLevel >= 2)):
                 print(time_now() + ": *** UNKNOWN MESSAGE FROM SLAVE:" + hex_str(msg)
                       + "\nPlease private message user CDragon at http://teslamotorsclub.com " \
                       "with a copy of this error.")

@@ -247,3 +247,19 @@ def test_update_script_git_timeout():
     script = (SOURCE.parent / 'update-twc.sh').read_text()
     assert 'timeout "$GIT_TIMEOUT" git ls-remote' in script
     assert 'timeout "$GIT_TIMEOUT" git fetch' in script
+
+
+# --- Upstream 7fb019a: 20-byte messages of firmware 4.5.3 and newer -----------
+
+@pytest.mark.parametrize('length, ok', [
+    (13, False), (14, True), (15, False), (16, True),
+    (17, False), (19, False), (20, True), (22, False),
+])
+def test_msg_length_ok(length, ok):
+    ns = load_functions({'msg_length_ok'})
+    assert ns['msg_length_ok'](bytearray(length)) is ok
+
+
+def test_unknown_20_byte_messages_only_at_debug_level():
+    src = SOURCE.read_text()
+    assert "foundMsgMatch == False and (len(msg) != 20 or debugLevel >= 2)" in src
