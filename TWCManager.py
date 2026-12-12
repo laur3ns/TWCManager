@@ -110,7 +110,6 @@ import time
 import re
 import subprocess
 import queue
-import random
 import math
 import struct
 import traceback
@@ -239,15 +238,6 @@ debugLevel = 1
 # Choose whether to display milliseconds after time on each line of debug info.
 displayMilliseconds = False
 
-# Normally we fake being a TWC Master using fakeMaster = 1.
-# Two other settings are available, but are only useful for debugging and
-# experimenting:
-#   Set fakeMaster = 0 to fake being a TWC Slave instead of Master.
-#   Set fakeMaster = 2 to display received RS-485 messages but not send any
-#                      unless you use the debugging web interface
-#                      (index.php?debugTWC=1) to send messages.
-fakeMaster = 1
-
 # TWC's rs485 port runs at 9600 baud which has been verified with an
 # oscilloscope. Don't change this unless something changes in future hardware.
 baud = 9600
@@ -267,7 +257,6 @@ fakeTWCID = bytearray(b'\x78\x87')
 # be chosen. I picked 77 because it's easy to recognize when looking at logs.
 # These shouldn't need to be changed.
 masterSign = bytearray(b'\x88')
-slaveSign = bytearray(b'\x88')
 
 #
 # End configuration parameters
@@ -310,23 +299,6 @@ def time_now():
 def hex_str(ba:bytearray):
     return " ".join("{:02X}".format(c) for c in ba)
 
-def load_settings():
-    # Laur3ns: the settings file only keeps kWhDelivered (fake slave mode).
-    global kWhDelivered
-
-    try:
-        with open(settingsFileName, 'r') as fh:
-            for line in fh:
-                m = re.search(r'^\s*kWhDelivered\s*=\s*([-0-9.]+)', line)
-                if(m):
-                    kWhDelivered = float(m.group(1))
-    except FileNotFoundError:
-        pass
-
-def save_settings():
-    with open(settingsFileName, 'w') as fh:
-        fh.write('kWhDelivered=' + str(kWhDelivered) + '\n')
-
 def trim_pad(s:bytearray, makeLen):
     # Trim or pad s with zeros so that it's makeLen length.
     while(len(s) < makeLen):
@@ -342,7 +314,7 @@ def send_msg(msg):
     # Send msg on the RS485 network. We'll escape bytes with a special meaning,
     # add a CRC byte to the message end, and add a C0 byte to the start and end
     # to mark where it begins and ends.
-    global ser, timeLastTx, fakeMaster, slaveTWCRoundRobin
+    global ser, timeLastTx
 
     msg = bytearray(msg)
     checksum = 0
@@ -490,35 +462,6 @@ def send_master_linkready2():
     # no longer sends the global linkready2 message (or if it does,
     # they're quite rare so I haven't seen them).
     send_msg(bytearray(b'\xFB\xE2') + fakeTWCID + masterSign + bytearray(b'\x00\x00\x00\x00\x00\x00\x00\x00'))
-
-def send_slave_linkready(protocolVersion=2):
-    # Only used when TWCManager plays a fake slave (fakeMaster = 0).
-    # In the message below, \x1F\x40 (hex 0x1f40 or 8000 in base 10) refers to
-    # this being a max 80.00Amp charger model.
-    # EU chargers are 32A and send 0x0c80 (3200 in base 10).
-    #
-    # I accidentally changed \x1f\x40 to \x2e\x69 at one point, which makes the
-    # master TWC immediately start blinking its red LED 6 times with top green
-    # LED on. Manual says this means "The networked Wall Connectors have
-    # different maximum current capabilities".
-    msg = bytearray(b'\xFD\xE2') + fakeTWCID + slaveSign + bytearray(b'\x1F\x40\x00\x00\x00\x00\x00\x00')
-    if(protocolVersion == 2):
-        msg += bytearray(b'\x00\x00')
-
-    send_msg(msg)
-
-def master_id_conflict():
-    # We're playing fake slave, and we got a message from a master with our TWCID.
-    # By convention, as a slave we must change our TWCID because a master will not.
-    fakeTWCID[0] = random.randint(0, 0xFF)
-    fakeTWCID[1] = random.randint(0, 0xFF)
-
-    # Real slaves change their sign during a conflict, so we do too.
-    slaveSign[0] = random.randint(0, 0xFF)
-
-    print(time_now() + ": Master's TWCID matches our fake slave's TWCID.  " \
-        "Picked new random TWCID %02X%02X with sign %02X" % \
-        (fakeTWCID[0], fakeTWCID[1], slaveSign[0]))
 
 def new_slave(newSlaveID, maxAmps):
     global slaveTWCs, slaveTWCRoundRobin
@@ -840,8 +783,6 @@ class TWCSlave:
         self.maxAmps = maxAmps
 
     def print_status(self, heartbeatData):
-        global fakeMaster, masterTWCID
-
         try:
             debugOutput = ": SHB %02X%02X: %02X %05.2f/%05.2fA %02X%02X" % \
                 (self.TWCID[0], self.TWCID[1], heartbeatData[0],
@@ -852,9 +793,6 @@ class TWCSlave:
             if(self.protocolVersion == 2):
                 debugOutput += (" %02X%02X" % (heartbeatData[7], heartbeatData[8]))
             debugOutput += "  M"
-
-            if(not fakeMaster):
-                debugOutput += " %02X%02X" % (masterTWCID[0], masterTWCID[1])
 
             debugOutput += ": %02X %05.2f/%05.2fA %02X%02X" % \
                     (self.masterHeartbeatData[0],
@@ -901,147 +839,6 @@ class TWCSlave:
                       heartbeatData, 'based on msg', hex_str(msg))
             if(len(self.masterHeartbeatData) != (7 if self.protocolVersion == 1 else 9)):
                 print(time_now() + ': Error in print_status displaying masterHeartbeatData', self.masterHeartbeatData)
-
-    def send_slave_heartbeat(self, masterID):
-        # Send slave heartbeat
-        #
-        # Heartbeat includes data we store in slaveHeartbeatData.
-        # Meaning of data:
-        #
-        # Byte 1 is a state code:
-        #   00 Ready
-        #      Car may or may not be plugged in.
-        #      When car has reached its charge target, I've repeatedly seen it
-        #      change from 03 to 00 the moment I wake the car using the phone app.
-        #   01 Plugged in, charging
-        #   02 Error
-        #      This indicates an error such as not getting a heartbeat message
-        #      from Master for too long.
-        #   03 Plugged in, do not charge
-        #      I've seen this state briefly when plug is first inserted, and
-        #      I've seen this state remain indefinitely after pressing stop
-        #      charge on car's screen or when the car reaches its target charge
-        #      percentage. Unfortunately, this state does not reliably remain
-        #      set, so I don't think it can be used to tell when a car is done
-        #      charging. It may also remain indefinitely if TWCManager script is
-        #      stopped for too long while car is charging even after TWCManager
-        #      is restarted. In that case, car will not charge even when start
-        #      charge on screen is pressed - only re-plugging in charge cable
-        #      fixes it.
-        #   04 Plugged in, ready to charge or charge scheduled
-        #      I've seen this state even when car is set to charge at a future
-        #      time via its UI. In that case, it won't accept power offered to
-        #      it.
-        #   05 Busy?
-        #      I've only seen it hit this state for 1 second at a time and it
-        #      can seemingly happen during any other state. Maybe it means wait,
-        #      I'm busy? Communicating with car?
-        #   08 Starting to charge?
-        #      This state may remain for a few seconds while car ramps up from
-        #      0A to 1.3A, then state usually changes to 01. Sometimes car skips
-        #      08 and goes directly to 01.
-        #      I saw 08 consistently each time I stopped fake master script with
-        #      car scheduled to charge, plugged in, charge port blue. If the car
-        #      is actually charging and you stop TWCManager, after 20-30 seconds
-        #      the charge port turns solid red, steering wheel display says
-        #      "charge cable fault", and main screen says "check charger power".
-        #      When TWCManager is started, it sees this 08 status again. If we
-        #      start TWCManager and send the slave a new max power value, 08
-        #      becomes 00 and car starts charging again.
-        #
-        #   Protocol 2 adds a number of other states:
-        #   06, 07, 09
-        #      These are each sent as a response to Master sending the
-        #      corresponding state. Ie if Master sends 06, slave responds with
-        #      06. See notes in send_master_heartbeat for meaning.
-        #   0A Amp adjustment period complete
-        #      Master uses state 06 and 07 to raise or lower the slave by 2A
-        #      temporarily.  When that temporary period is over, it changes
-        #      state to 0A.
-        #   0F was reported by another user but I've not seen it during testing
-        #      and have no idea what it means.
-        #
-        # Byte 2-3 is the max current available as provided by bytes 2-3 in our
-        # fake master status.
-        # For example, if bytes 2-3 are 0F A0, combine them as 0x0fa0 hex which
-        # is 4000 in base 10. Move the decimal point two places left and you get
-        # 40.00Amps max.
-        #
-        # Byte 4-5 represents the power the car is actually drawing for
-        # charging. When a car is told to charge at 19A you may see a value like
-        # 07 28 which is 0x728 hex or 1832 in base 10. Move the decimal point
-        # two places left and you see the charger is using 18.32A.
-        # Some TWCs report 0A when a car is not charging while others may report
-        # small values such as 0.25A. I suspect 0A is what should be reported
-        # and any small value indicates a minor calibration error.
-        #
-        # Remaining bytes are always 00 00 from what I've seen and could be
-        # reserved for future use or may be used in a situation I've not
-        # observed.  Protocol 1 uses two zero bytes while protocol 2 uses four.
-
-        ###############################
-        # How was the above determined?
-        #
-        # An unplugged slave sends a status like this:
-        #   00 00 00 00 19 00 00
-        #
-        # A real master always sends all 00 status data to a slave reporting the
-        # above status. slaveHeartbeatData[0] is the main driver of how master
-        # responds, but whether slaveHeartbeatData[1] and [2] have 00 or non-00
-        # values also matters.
-        #
-        # I did a test with a protocol 1 TWC with fake slave sending
-        # slaveHeartbeatData[0] values from 00 to ff along with
-        # slaveHeartbeatData[1-2] of 00 and whatever
-        # value Master last responded with. I found:
-        #   Slave sends:     04 00 00 00 19 00 00
-        #   Master responds: 05 12 c0 00 00 00 00
-        #
-        #   Slave sends:     04 12 c0 00 19 00 00
-        #   Master responds: 00 00 00 00 00 00 00
-        #
-        #   Slave sends:     08 00 00 00 19 00 00
-        #   Master responds: 08 12 c0 00 00 00 00
-        #
-        #   Slave sends:     08 12 c0 00 19 00 00
-        #   Master responds: 00 00 00 00 00 00 00
-        #
-        # In other words, master always sends all 00 unless slave sends
-        # slaveHeartbeatData[0] 04 or 08 with slaveHeartbeatData[1-2] both 00.
-        #
-        # I interpret all this to mean that when slave sends
-        # slaveHeartbeatData[1-2] both 00, it's requesting a max power from
-        # master. Master responds by telling the slave how much power it can
-        # use. Once the slave is saying how much max power it's going to use
-        # (slaveHeartbeatData[1-2] = 12 c0 = 32.00A), master indicates that's
-        # fine by sending 00 00.
-        #
-        # However, if the master wants to set a lower limit on the slave, all it
-        # has to do is send any heartbeatData[1-2] value greater than 00 00 at
-        # any time and slave will respond by setting its
-        # slaveHeartbeatData[1-2] to the same value.
-        #
-        # I thought slave might be able to negotiate a lower value if, say, the
-        # car reported 40A was its max capability or if the slave itself could
-        # only handle 80A, but the slave dutifully responds with the same value
-        # master sends it even if that value is an insane 655.35A. I tested
-        # these values on car which has a 40A limit when AC charging and
-        # slave accepts them all:
-        #   0f aa (40.10A)
-        #   1f 40 (80.00A)
-        #   1f 41 (80.01A)
-        #   ff ff (655.35A)
-        global fakeTWCID, slaveHeartbeatData
-
-        if(self.protocolVersion == 1 and len(slaveHeartbeatData) > 7):
-            # Cut array down to length 7
-            slaveHeartbeatData = slaveHeartbeatData[0:7]
-        elif(self.protocolVersion == 2):
-            while(len(slaveHeartbeatData) < 9):
-                # Increase array length to 9
-                slaveHeartbeatData.append(0x00)
-
-        send_msg(bytearray(b'\xFD\xE0') + fakeTWCID + bytearray(masterID) + bytearray(slaveHeartbeatData))
 
     def send_master_heartbeat(self):
         # Send our fake master's heartbeat to this TWCSlave.
@@ -1619,8 +1416,6 @@ msg = bytearray()
 msgLen = 0
 lastTWCResponseMsg = None
 
-masterTWCID = ''
-slaveHeartbeatData = bytearray([0x01,0x0F,0xA0,0x0F,0xA0,0x00,0x00,0x00,0x00])
 numInitMsgsToSend = 10
 msgRxCount = 0
 timeLastTx = 0
@@ -1633,23 +1428,13 @@ maxAmpsToDivideAmongSlaves = 0
 
 spikeAmpsToCancel6ALimit = 16 # laur3ns: Tried 8A, but car got stuck at 6A still sometimes
 timeLastGreenEnergyCheck = 0
-kWhDelivered = 119
-timeLastkWhDelivered = time.time()
-timeLastkWhSaved = time.time()
 
-# __FILE__ contains the path to the running script. Replace the script name with
-# TWCManagerSettings.txt. This gives us a path that will always locate
-# TWCManagerSettings.txt in the same directory as the script even when pwd does
-# not match the script directory.
-settingsFileName = re.sub(r'/[^/]+$', r'/TWCManagerSettings.txt', __file__)
 timeLastHeartbeatDebugOutput = 0
 
 webMsgPacked = ''
 webMsgMaxSize = 300
 webMsgResult = 0
 
-timeTo0Aafter06 = 0
-timeToRaise2A = 0
 
 backgroundTasksQueue = queue.Queue()
 backgroundTasksCmds = {}
@@ -1669,7 +1454,6 @@ ser = serial.Serial(rs485Adapter, baud, timeout=0)
 # Begin main program
 #
 
-load_settings()
 
 # Create a background thread to handle tasks that take too long on the main
 # thread.  For a primer on threads in Python, see:
@@ -1727,9 +1511,8 @@ if(webIPCqueue == None):
 # http://www.onlamp.com/pub/a/php/2004/05/13/shared_memory.html
 
 
-print("TWC Manager starting as fake %s with id %02X%02X and sign %02X" \
-    % ( ("Master" if fakeMaster else "Slave"), \
-    ord(fakeTWCID[0:1]), ord(fakeTWCID[1:2]), ord(slaveSign)))
+print("TWC Manager starting as fake Master with id %02X%02X and sign %02X" \
+    % (ord(fakeTWCID[0:1]), ord(fakeTWCID[1:2]), ord(masterSign)))
 
 while True:
     try:
@@ -1747,74 +1530,54 @@ while True:
 
         now = time.time()
 
-        if(fakeMaster == 1):
-            # A real master sends 5 copies of linkready1 and linkready2 whenever
-            # it starts up, which we do here.
-            # It doesn't seem to matter if we send these once per second or once
-            # per 100ms so I do once per 100ms to get them over with.
-            if(numInitMsgsToSend > 5):
-                send_master_linkready1()
-                time.sleep(0.1) # give slave time to respond
-                numInitMsgsToSend -= 1
-            elif(numInitMsgsToSend > 0):
-                send_master_linkready2()
-                time.sleep(0.1) # give slave time to respond
-                numInitMsgsToSend = numInitMsgsToSend - 1
-            else:
-                # After finishing the 5 startup linkready1 and linkready2
-                # messages, master will send a heartbeat message to every slave
-                # it's received a linkready message from. Do that here.
-                # A real master would keep sending linkready messages periodically
-                # as long as no slave was connected, but since real slaves send
-                # linkready once every 10 seconds till they're connected to a
-                # master, we'll just wait for that.
-                if(time.time() - timeLastTx >= 1.0):
-                    # It's been about a second since our last heartbeat.
-                    if(len(slaveTWCRoundRobin) > 0):
-                        slaveTWC = slaveTWCRoundRobin[idxSlaveToSendNextHeartbeat]
-                        if(time.time() - slaveTWC.timeLastRx > 26):
-                            # A real master stops sending heartbeats to a slave
-                            # that hasn't responded for ~26 seconds. It may
-                            # still send the slave a heartbeat every once in
-                            # awhile but we're just going to scratch the slave
-                            # from our little black book and add them again if
-                            # they ever send us a linkready.
-                            print(time_now() + ": WARNING: We haven't heard from slave " \
-                                "%02X%02X for over 26 seconds.  " \
-                                "Stop sending them heartbeat messages." % \
-                                (slaveTWC.TWCID[0], slaveTWC.TWCID[1]))
-                            silentID = "%02X%02X" % (slaveTWC.TWCID[0], slaveTWC.TWCID[1])
-                            send_alert('charger-' + silentID,
-                                       'Charger %s does not reply' % silentID,
-                                       'No message from TWC %s for more than 26 seconds. '
-                                       'TWCManager stopped sending it heartbeats until it links again.' % silentID)
-                            delete_slave(slaveTWC.TWCID)
-                        else:
-                            slaveTWC.send_master_heartbeat()
-
-                        idxSlaveToSendNextHeartbeat = idxSlaveToSendNextHeartbeat + 1
-                        if(idxSlaveToSendNextHeartbeat >= len(slaveTWCRoundRobin)):
-                            idxSlaveToSendNextHeartbeat = 0
-                        time.sleep(0.1) # give slave time to respond
+        # A real master sends 5 copies of linkready1 and linkready2 whenever
+        # it starts up, which we do here.
+        # It doesn't seem to matter if we send these once per second or once
+        # per 100ms so I do once per 100ms to get them over with.
+        if(numInitMsgsToSend > 5):
+            send_master_linkready1()
+            time.sleep(0.1) # give slave time to respond
+            numInitMsgsToSend -= 1
+        elif(numInitMsgsToSend > 0):
+            send_master_linkready2()
+            time.sleep(0.1) # give slave time to respond
+            numInitMsgsToSend = numInitMsgsToSend - 1
         else:
-            # As long as a slave is running, it sends link ready messages every
-            # 10 seconds. They trigger any master on the network to handshake
-            # with the slave and the master then sends a status update from the
-            # slave every 1-3 seconds. Master's status updates trigger the slave
-            # to send back its own status update.
-            # As long as master has sent a status update within the last 10
-            # seconds, slaves don't send link ready.
-            # I've also verified that masters don't care if we stop sending link
-            # ready as long as we send status updates in response to master's
-            # status updates.
-            if(fakeMaster != 2 and time.time() - timeLastTx >= 10.0):
-                if(debugLevel >= 1):
-                    print("Advertise fake slave %02X%02X with sign %02X is " \
-                          "ready to link once per 10 seconds as long as master " \
-                          "hasn't sent a heartbeat in the last 10 seconds." % \
-                        (ord(fakeTWCID[0:1]), ord(fakeTWCID[1:2]), ord(slaveSign)))
-                send_slave_linkready()
+            # After finishing the 5 startup linkready1 and linkready2
+            # messages, master will send a heartbeat message to every slave
+            # it's received a linkready message from. Do that here.
+            # A real master would keep sending linkready messages periodically
+            # as long as no slave was connected, but since real slaves send
+            # linkready once every 10 seconds till they're connected to a
+            # master, we'll just wait for that.
+            if(time.time() - timeLastTx >= 1.0):
+                # It's been about a second since our last heartbeat.
+                if(len(slaveTWCRoundRobin) > 0):
+                    slaveTWC = slaveTWCRoundRobin[idxSlaveToSendNextHeartbeat]
+                    if(time.time() - slaveTWC.timeLastRx > 26):
+                        # A real master stops sending heartbeats to a slave
+                        # that hasn't responded for ~26 seconds. It may
+                        # still send the slave a heartbeat every once in
+                        # awhile but we're just going to scratch the slave
+                        # from our little black book and add them again if
+                        # they ever send us a linkready.
+                        print(time_now() + ": WARNING: We haven't heard from slave " \
+                            "%02X%02X for over 26 seconds.  " \
+                            "Stop sending them heartbeat messages." % \
+                            (slaveTWC.TWCID[0], slaveTWC.TWCID[1]))
+                        silentID = "%02X%02X" % (slaveTWC.TWCID[0], slaveTWC.TWCID[1])
+                        send_alert('charger-' + silentID,
+                                   'Charger %s does not reply' % silentID,
+                                   'No message from TWC %s for more than 26 seconds. '
+                                   'TWCManager stopped sending it heartbeats until it links again.' % silentID)
+                        delete_slave(slaveTWC.TWCID)
+                    else:
+                        slaveTWC.send_master_heartbeat()
 
+                    idxSlaveToSendNextHeartbeat = idxSlaveToSendNextHeartbeat + 1
+                    if(idxSlaveToSendNextHeartbeat >= len(slaveTWCRoundRobin)):
+                        idxSlaveToSendNextHeartbeat = 0
+                    time.sleep(0.1) # give slave time to respond
 
         ########################################################################
         # See if there's any message from the web interface.
@@ -1890,8 +1653,8 @@ while True:
                     # dumpState commands are used for debugging. They are called
                     # using a web page:
                     # http://(Pi address)/index.php?submit=1&dumpState=1
-                    webResponseMsg = ('time=' + str(now) + ', fakeMaster='
-                        + str(fakeMaster) + ', rs485Adapter=' + rs485Adapter
+                    webResponseMsg = ('time=' + str(now)
+                        + ', rs485Adapter=' + rs485Adapter
                         + ', baud=' + str(baud)
                         + ', wiringMaxAmpsAllTWCs=' + str(wiringMaxAmpsAllTWCs)
                         + ', wiringMaxAmpsPerTWC=' + str(wiringMaxAmpsPerTWC)
@@ -2082,468 +1845,192 @@ while True:
                     (checksum, checksumExpected, hex_str(msg)))
                 continue
 
-            if(fakeMaster == 1):
-                ############################
-                # Pretend to be a master TWC
 
-                foundMsgMatch = False
-                # We end each regex message search below with \Z instead of $
-                # because $ will match a newline at the end of the string or the
-                # end of the string (even without the re.MULTILINE option), and
-                # sometimes our strings do end with a newline character that is
-                # actually the CRC byte with a value of 0A or 0D.
-                msgMatch = re.search(rb'^\xfd\xe2(..)(.)(..)\x00\x00\x00\x00\x00\x00.+\Z', msg, re.DOTALL)
-                if(msgMatch and foundMsgMatch == False):
-                    # Handle linkready message from slave.
+            foundMsgMatch = False
+            # We end each regex message search below with \Z instead of $
+            # because $ will match a newline at the end of the string or the
+            # end of the string (even without the re.MULTILINE option), and
+            # sometimes our strings do end with a newline character that is
+            # actually the CRC byte with a value of 0A or 0D.
+            msgMatch = re.search(rb'^\xfd\xe2(..)(.)(..)\x00\x00\x00\x00\x00\x00.+\Z', msg, re.DOTALL)
+            if(msgMatch and foundMsgMatch == False):
+                # Handle linkready message from slave.
+                #
+                # We expect to see one of these before we start sending our
+                # own heartbeat message to slave.
+                # Once we start sending our heartbeat to slave once per
+                # second, it should no longer send these linkready messages.
+                # If slave doesn't hear master's heartbeat for around 10
+                # seconds, it sends linkready once per 10 seconds and starts
+                # flashing its red LED 4 times with the top green light on.
+                # Red LED stops flashing if we start sending heartbeat
+                # again.
+                foundMsgMatch = True
+                senderID = msgMatch.group(1)
+                sign = msgMatch.group(2)
+                maxAmps = ((msgMatch.group(3)[0] << 8) + msgMatch.group(3)[1]) / 100
+
+                if(debugLevel >= 1):
+                    print(time_now() + ": %.2f amp slave TWC %02X%02X is ready to link.  Sign: %s" % \
+                        (maxAmps, senderID[0], senderID[1],
+                        hex_str(sign)))
+
+                if(maxAmps >= 80):
+                    # U.S. chargers need a spike to 21A to cancel a 6A
+                    # charging limit imposed in an Oct 2017 Tesla car
+                    # firmware update. See notes where
+                    # spikeAmpsToCancel6ALimit is used.
+                    spikeAmpsToCancel6ALimit = 21
+                else:
+                    # EU chargers need a spike to only 16A.  This value
+                    # comes from a forum post and has not been directly
+                    # tested.
+                    spikeAmpsToCancel6ALimit = 16 # laur3ns: tried 8A but car still got stuck at 6A sometimes
+
+                if(senderID == fakeTWCID):
+                    print(time_now + ": Slave TWC %02X%02X reports same TWCID as master.  " \
+                          "Slave should resolve by changing its TWCID." % \
+                          (senderID[0], senderID[1]))
+                    # I tested sending a linkready to a real master with the
+                    # same TWCID as master and instead of master sending back
+                    # its heartbeat message, it sent 5 copies of its
+                    # linkready1 and linkready2 messages. Those messages
+                    # will prompt a real slave to pick a new random value
+                    # for its TWCID.
                     #
-                    # We expect to see one of these before we start sending our
-                    # own heartbeat message to slave.
-                    # Once we start sending our heartbeat to slave once per
-                    # second, it should no longer send these linkready messages.
-                    # If slave doesn't hear master's heartbeat for around 10
-                    # seconds, it sends linkready once per 10 seconds and starts
-                    # flashing its red LED 4 times with the top green light on.
-                    # Red LED stops flashing if we start sending heartbeat
-                    # again.
-                    foundMsgMatch = True
-                    senderID = msgMatch.group(1)
-                    sign = msgMatch.group(2)
-                    maxAmps = ((msgMatch.group(3)[0] << 8) + msgMatch.group(3)[1]) / 100
+                    # We mimic that behavior by setting numInitMsgsToSend =
+                    # 10 to make the idle code at the top of the for()
+                    # loop send 5 copies of linkready1 and linkready2.
+                    numInitMsgsToSend = 10
+                    continue
+
+                # We should always get this linkready message at least once
+                # and generally no more than once, so this is a good
+                # opportunity to add the slave to our known pool of slave
+                # devices.
+                slaveTWC = new_slave(senderID, maxAmps)
+
+                if(slaveTWC.protocolVersion == 1 and slaveTWC.minAmpsTWCSupports == 6):
+                    if(len(msg) == 14):
+                        slaveTWC.protocolVersion = 1
+                        slaveTWC.minAmpsTWCSupports = 5
+                    elif(len(msg) == 16):
+                        slaveTWC.protocolVersion = 2
+                        slaveTWC.minAmpsTWCSupports = 6
 
                     if(debugLevel >= 1):
-                        print(time_now() + ": %.2f amp slave TWC %02X%02X is ready to link.  Sign: %s" % \
-                            (maxAmps, senderID[0], senderID[1],
-                            hex_str(sign)))
+                        print(time_now() + ": Set slave TWC %02X%02X protocolVersion to %d, minAmpsTWCSupports to %d." % \
+                             (senderID[0], senderID[1], slaveTWC.protocolVersion, slaveTWC.minAmpsTWCSupports))
 
-                    if(maxAmps >= 80):
-                        # U.S. chargers need a spike to 21A to cancel a 6A
-                        # charging limit imposed in an Oct 2017 Tesla car
-                        # firmware update. See notes where
-                        # spikeAmpsToCancel6ALimit is used.
-                        spikeAmpsToCancel6ALimit = 21
-                    else:
-                        # EU chargers need a spike to only 16A.  This value
-                        # comes from a forum post and has not been directly
-                        # tested.
-                        spikeAmpsToCancel6ALimit = 16 # laur3ns: tried 8A but car still got stuck at 6A sometimes
+                # We expect maxAmps to be 80 on U.S. chargers and 32 on EU
+                # chargers. Either way, don't allow
+                # slaveTWC.wiringMaxAmps to be greater than maxAmps.
+                if(slaveTWC.wiringMaxAmps > maxAmps):
+                    print("\n\n!!! DANGER DANGER !!!\nYou have set wiringMaxAmpsPerTWC to "
+                          + str(wiringMaxAmpsPerTWC)
+                          + " which is greater than the max "
+                          + str(maxAmps) + " amps your charger says it can handle.  " \
+                          "Please review instructions in the source code and consult an " \
+                          "electrician if you don't know what to do.")
+                    slaveTWC.wiringMaxAmps = maxAmps / 4
 
-                    if(senderID == fakeTWCID):
-                        print(time_now + ": Slave TWC %02X%02X reports same TWCID as master.  " \
-                              "Slave should resolve by changing its TWCID." % \
-                              (senderID[0], senderID[1]))
-                        # I tested sending a linkready to a real master with the
-                        # same TWCID as master and instead of master sending back
-                        # its heartbeat message, it sent 5 copies of its
-                        # linkready1 and linkready2 messages. Those messages
-                        # will prompt a real slave to pick a new random value
-                        # for its TWCID.
-                        #
-                        # We mimic that behavior by setting numInitMsgsToSend =
-                        # 10 to make the idle code at the top of the for()
-                        # loop send 5 copies of linkready1 and linkready2.
-                        numInitMsgsToSend = 10
-                        continue
+                # Make sure we print one SHB message after a slave
+                # linkready message is received by clearing
+                # lastHeartbeatDebugOutput. This helps with debugging
+                # cases where I can't tell if we responded with a
+                # heartbeat or not.
+                slaveTWC.lastHeartbeatDebugOutput = ''
 
-                    # We should always get this linkready message at least once
-                    # and generally no more than once, so this is a good
-                    # opportunity to add the slave to our known pool of slave
-                    # devices.
-                    slaveTWC = new_slave(senderID, maxAmps)
-
-                    if(slaveTWC.protocolVersion == 1 and slaveTWC.minAmpsTWCSupports == 6):
-                        if(len(msg) == 14):
-                            slaveTWC.protocolVersion = 1
-                            slaveTWC.minAmpsTWCSupports = 5
-                        elif(len(msg) == 16):
-                            slaveTWC.protocolVersion = 2
-                            slaveTWC.minAmpsTWCSupports = 6
-
-                        if(debugLevel >= 1):
-                            print(time_now() + ": Set slave TWC %02X%02X protocolVersion to %d, minAmpsTWCSupports to %d." % \
-                                 (senderID[0], senderID[1], slaveTWC.protocolVersion, slaveTWC.minAmpsTWCSupports))
-
-                    # We expect maxAmps to be 80 on U.S. chargers and 32 on EU
-                    # chargers. Either way, don't allow
-                    # slaveTWC.wiringMaxAmps to be greater than maxAmps.
-                    if(slaveTWC.wiringMaxAmps > maxAmps):
-                        print("\n\n!!! DANGER DANGER !!!\nYou have set wiringMaxAmpsPerTWC to "
-                              + str(wiringMaxAmpsPerTWC)
-                              + " which is greater than the max "
-                              + str(maxAmps) + " amps your charger says it can handle.  " \
-                              "Please review instructions in the source code and consult an " \
-                              "electrician if you don't know what to do.")
-                        slaveTWC.wiringMaxAmps = maxAmps / 4
-
-                    # Make sure we print one SHB message after a slave
-                    # linkready message is received by clearing
-                    # lastHeartbeatDebugOutput. This helps with debugging
-                    # cases where I can't tell if we responded with a
-                    # heartbeat or not.
-                    slaveTWC.lastHeartbeatDebugOutput = ''
-
-                    slaveTWC.timeLastRx = time.time()
-                    slaveTWC.send_master_heartbeat()
-                else:
-                    msgMatch = re.search(rb'\A\xfd\xe0(..)(..)(.......+?).\Z', msg, re.DOTALL)
-                if(msgMatch and foundMsgMatch == False):
-                    # Handle heartbeat message from slave.
-                    #
-                    # These messages come in as a direct response to each
-                    # heartbeat message from master. Slave does not send its
-                    # heartbeat until it gets one from master first.
-                    # A real master sends heartbeat to a slave around once per
-                    # second, so we do the same near the top of this for()
-                    # loop. Thus, we should receive a heartbeat reply from the
-                    # slave around once per second as well.
-                    foundMsgMatch = True
-                    senderID = msgMatch.group(1)
-                    receiverID = msgMatch.group(2)
-                    heartbeatData = msgMatch.group(3)
-
-                    try:
-                        slaveTWC = slaveTWCs[senderID]
-                    except KeyError:
-                        # Normally, a slave only sends us a heartbeat message if
-                        # we send them ours first, so it's not expected we would
-                        # hear heartbeat from a slave that's not in our list.
-                        print(time_now() + ": ERROR: Received heartbeat message from " \
-                                "slave %02X%02X that we've not met before." % \
-                                (senderID[0], senderID[1]))
-                        continue
-
-                    if(fakeTWCID == receiverID):
-                        slaveTWC.receive_slave_heartbeat(heartbeatData)
-                    else:
-                        # I've tried different fakeTWCID values to verify a
-                        # slave will send our fakeTWCID back to us as
-                        # receiverID. However, I once saw it send receiverID =
-                        # 0000.
-                        # I'm not sure why it sent 0000 and it only happened
-                        # once so far, so it could have been corruption in the
-                        # data or an unusual case.
-                        if(debugLevel >= 1):
-                            print(time_now() + ": WARNING: Slave TWC %02X%02X status data: " \
-                                  "%s sent to unknown TWC %02X%02X." % \
-                                (senderID[0], senderID[1],
-                                hex_str(heartbeatData), receiverID[0], receiverID[1]))
-                else:
-                    msgMatch = re.search(rb'\A\xfd\xeb(..)(..)(.+?).\Z', msg, re.DOTALL)
-                if(msgMatch and foundMsgMatch == False):
-                    # Handle kWh total and voltage message from slave.
-                    #
-                    # This message can only be generated by TWCs running newer
-                    # firmware.  I believe it's only sent as a response to a
-                    # message from Master in this format:
-                    #   FB EB <Master TWCID> <Slave TWCID> 00 00 00 00 00 00 00 00 00
-                    # Since we never send such a message, I don't expect a slave
-                    # to ever send this message to us, but we handle it just in
-                    # case.
-                    # According to FuzzyLogic, this message has the following
-                    # format on an EU (3-phase) TWC:
-                    #   FD EB <Slave TWCID> 00000038 00E6 00F1 00E8 00
-                    #   00000038 (56) is the total kWh delivered to cars
-                    #     by this TWC since its construction.
-                    #   00E6 (230) is voltage on phase A
-                    #   00F1 (241) is voltage on phase B
-                    #   00E8 (232) is voltage on phase C
-                    #
-                    # I'm guessing in world regions with two-phase power that
-                    # this message would be four bytes shorter, but the pattern
-                    # above will match a message of any length that starts with
-                    # FD EB.
-                    foundMsgMatch = True
-                    senderID = msgMatch.group(1)
-                    receiverID = msgMatch.group(2)
-                    data = msgMatch.group(3)
-
-                    if(debugLevel >= 1):
-                        print(time_now() + ": Slave TWC %02X%02X unexpectedly reported kWh and voltage data: %s." % \
-                            (senderID[0], senderID[1],
-                            hex_str(data)))
-                else:
-                    msgMatch = re.search(rb'\A\xfc(\xe1|\xe2)(..)(.)\x00\x00\x00\x00\x00\x00\x00\x00.+\Z', msg, re.DOTALL)
-                if(msgMatch and foundMsgMatch == False):
-                    foundMsgMatch = True
-                    print(time_now() + " ERROR: TWC is set to Master mode so it can't be controlled by TWCManager.  " \
-                           "Search installation instruction PDF for 'rotary switch' and set " \
-                           "switch so its arrow points to F on the dial.")
-                if(foundMsgMatch == False):
-                    print(time_now() + ": *** UNKNOWN MESSAGE FROM SLAVE:" + hex_str(msg)
-                          + "\nPlease private message user CDragon at http://teslamotorsclub.com " \
-                          "with a copy of this error.")
+                slaveTWC.timeLastRx = time.time()
+                slaveTWC.send_master_heartbeat()
             else:
-                ###########################
-                # Pretend to be a slave TWC
+                msgMatch = re.search(rb'\A\xfd\xe0(..)(..)(.......+?).\Z', msg, re.DOTALL)
+            if(msgMatch and foundMsgMatch == False):
+                # Handle heartbeat message from slave.
+                #
+                # These messages come in as a direct response to each
+                # heartbeat message from master. Slave does not send its
+                # heartbeat until it gets one from master first.
+                # A real master sends heartbeat to a slave around once per
+                # second, so we do the same near the top of this for()
+                # loop. Thus, we should receive a heartbeat reply from the
+                # slave around once per second as well.
+                foundMsgMatch = True
+                senderID = msgMatch.group(1)
+                receiverID = msgMatch.group(2)
+                heartbeatData = msgMatch.group(3)
 
-                foundMsgMatch = False
-                msgMatch = re.search(rb'\A\xfc\xe1(..)(.)\x00\x00\x00\x00\x00\x00\x00\x00+?.\Z', msg, re.DOTALL)
-                if(msgMatch and foundMsgMatch == False):
-                    # Handle linkready1 from master.
-                    # See notes in send_master_linkready1() for details.
-                    foundMsgMatch = True
-                    senderID = msgMatch.group(1)
-                    sign = msgMatch.group(2)
+                try:
+                    slaveTWC = slaveTWCs[senderID]
+                except KeyError:
+                    # Normally, a slave only sends us a heartbeat message if
+                    # we send them ours first, so it's not expected we would
+                    # hear heartbeat from a slave that's not in our list.
+                    print(time_now() + ": ERROR: Received heartbeat message from " \
+                            "slave %02X%02X that we've not met before." % \
+                            (senderID[0], senderID[1]))
+                    continue
 
-                    masterTWCID = senderID
-
-                    # This message seems to always contain seven 00 bytes in its
-                    # data area. If we ever get this message with non-00 data
-                    # we'll print it as an unexpected message.
+                if(fakeTWCID == receiverID):
+                    slaveTWC.receive_slave_heartbeat(heartbeatData)
+                else:
+                    # I've tried different fakeTWCID values to verify a
+                    # slave will send our fakeTWCID back to us as
+                    # receiverID. However, I once saw it send receiverID =
+                    # 0000.
+                    # I'm not sure why it sent 0000 and it only happened
+                    # once so far, so it could have been corruption in the
+                    # data or an unusual case.
                     if(debugLevel >= 1):
-                        print(time_now() + ": Master TWC %02X%02X Linkready1.  Sign: %s" % \
-                            (senderID[0], senderID[1], hex_str(sign)))
-
-                    if(senderID == fakeTWCID):
-                        master_id_conflict()
-
-                    # Other than picking a new fakeTWCID if ours conflicts with
-                    # master, it doesn't seem that a real slave will make any
-                    # sort of direct response when sent a master's linkready1 or
-                    # linkready2.
-
-                else:
-                    msgMatch = re.search(rb'\A\xfb\xe2(..)(.)\x00\x00\x00\x00\x00\x00\x00\x00+?.\Z', msg, re.DOTALL)
-                if(msgMatch and foundMsgMatch == False):
-                    # Handle linkready2 from master.
-                    # See notes in send_master_linkready2() for details.
-                    foundMsgMatch = True
-                    senderID = msgMatch.group(1)
-                    sign = msgMatch.group(2)
-
-                    masterTWCID = senderID
-
-                    # This message seems to always contain seven 00 bytes in its
-                    # data area. If we ever get this message with non-00 data
-                    # we'll print it as an unexpected message.
-
-                    if(debugLevel >= 1):
-                        print(time_now() + ": Master TWC %02X%02X Linkready2.  Sign: %s" % \
-                            (senderID[0], senderID[1], hex_str(sign)))
-
-                    if(senderID == fakeTWCID):
-                        master_id_conflict()
-                else:
-                    msgMatch = re.search(rb'\A\xfb\xe0(..)(..)(.......+?).\Z', msg, re.DOTALL)
-                if(msgMatch and foundMsgMatch == False):
-                    # Handle heartbeat message from Master.
-                    foundMsgMatch = True
-                    senderID = msgMatch.group(1)
-                    receiverID = msgMatch.group(2)
-                    heartbeatData = msgMatch.group(3)
-
-                    masterTWCID = senderID
-                    try:
-                        slaveTWC = slaveTWCs[receiverID]
-                    except KeyError:
-                        slaveTWC = new_slave(receiverID, 80)
-
-                    slaveTWC.masterHeartbeatData = heartbeatData
-
-                    if(receiverID != fakeTWCID):
-                        # This message was intended for another slave.
-                        # Ignore it.
-                        if(debugLevel >= 11):
-                            print(time_now() + ": Master %02X%02X sent " \
-                                "heartbeat message %s to receiver %02X%02X " \
-                                "that isn't our fake slave." % \
-                                (senderID[0], senderID[1],
-                                hex_str(heartbeatData),
-                                receiverID[0], receiverID[1]))
-                        continue
-
-                    amps = (slaveHeartbeatData[1] << 8) + slaveHeartbeatData[2]
-                    kWhDelivered += (((240 * (amps/100)) / 1000 / 60 / 60) * (now - timeLastkWhDelivered))
-                    timeLastkWhDelivered = now
-                    if(time.time() - timeLastkWhSaved >= 300.0):
-                        timeLastkWhSaved = now
-                        if(debugLevel >= 9):
-                            print(time_now() + ": Fake slave has delivered %.3fkWh" % \
-                               (kWhDelivered))
-                        save_settings()
-
-                    if(heartbeatData[0] == 0x07):
-                        # Lower amps in use (not amps allowed) by 2 for 10
-                        # seconds. Set state to 07.
-                        slaveHeartbeatData[0] = heartbeatData[0]
-                        timeToRaise2A = now + 10
-                        amps -= 280
-                        slaveHeartbeatData[3] = ((amps >> 8) & 0xFF)
-                        slaveHeartbeatData[4] = (amps & 0xFF)
-                    elif(heartbeatData[0] == 0x06):
-                        # Raise amp setpoint by 2 permanently and reply with
-                        # state 06.  After 44 seconds, report state 0A.
-                        timeTo0Aafter06 = now + 44
-                        slaveHeartbeatData[0] = heartbeatData[0]
-                        amps += 200
-                        slaveHeartbeatData[1] = ((amps >> 8) & 0xFF)
-                        slaveHeartbeatData[2] = (amps & 0xFF)
-                        amps -= 80
-                        slaveHeartbeatData[3] = ((amps >> 8) & 0xFF)
-                        slaveHeartbeatData[4] = (amps & 0xFF)
-                    elif(heartbeatData[0] == 0x05 or heartbeatData[0] == 0x08 or heartbeatData[0] == 0x09):
-                        if(((heartbeatData[1] << 8) + heartbeatData[2]) > 0):
-                            # A real slave mimics master's status bytes [1]-[2]
-                            # representing max charger power even if the master
-                            # sends it a crazy value.
-                            slaveHeartbeatData[1] = heartbeatData[1]
-                            slaveHeartbeatData[2] = heartbeatData[2]
-
-                            ampsUsed = (heartbeatData[1] << 8) + heartbeatData[2]
-                            ampsUsed -= 80
-                            slaveHeartbeatData[3] = ((ampsUsed >> 8) & 0xFF)
-                            slaveHeartbeatData[4] = (ampsUsed & 0xFF)
-                    elif(heartbeatData[0] == 0):
-                        if(timeTo0Aafter06 > 0 and timeTo0Aafter06 < now):
-                            timeTo0Aafter06 = 0
-                            slaveHeartbeatData[0] = 0x0A
-                        elif(timeToRaise2A > 0 and timeToRaise2A < now):
-                            # Real slave raises amps used by 2 exactly 10
-                            # seconds after being sent into state 07. It raises
-                            # a bit slowly and sets its state to 0A 13 seconds
-                            # after state 07. We aren't exactly emulating that
-                            # timing here but hopefully close enough.
-                            timeToRaise2A = 0
-                            amps -= 80
-                            slaveHeartbeatData[3] = ((amps >> 8) & 0xFF)
-                            slaveHeartbeatData[4] = (amps & 0xFF)
-                            slaveHeartbeatData[0] = 0x0A
-                    elif(heartbeatData[0] == 0x02):
-                        print(time_now() + ": Master heartbeat contains error %ld: %s" % \
-                                (heartbeatData[1], hex_str(heartbeatData)))
-                    else:
-                        print(time_now() + ": UNKNOWN MHB state %s" % \
-                                (hex_str(heartbeatData)))
-
-                    # Slaves always respond to master's heartbeat by sending
-                    # theirs back.
-                    slaveTWC.send_slave_heartbeat(senderID)
-                    slaveTWC.print_status(slaveHeartbeatData)
-                else:
-                    msgMatch = re.search(rb'\A\xfc\x1d\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00+?.\Z', msg, re.DOTALL)
-                if(msgMatch and foundMsgMatch == False):
-                    # Handle 2-hour idle message
-                    #
-                    # This message is sent from a Master TWC three times in a
-                    # row every 2 hours:
-                    #   c0 fc 1d 00 00 00 00 00 00 00 00 00 00 00 1d c0
-                    #
-                    # I'd say this is used to indicate the master is still
-                    # alive, but it doesn't contain the Master's TWCID or any other
-                    # data so I don't see what any receiving TWC can do with it.
-                    #
-                    # I suspect this message is only sent when the master
-                    # doesn't see any other TWCs on the network, so I don't
-                    # bother to have our fake master send these messages being
-                    # as there's no point in playing a fake master with no
-                    # slaves around.
-                    foundMsgMatch = True
-                    if(debugLevel >= 1):
-                        print(time_now() + ": Received 2-hour idle message from Master.")
-                else:
-                    msgMatch = re.search(rb'\A\xfd\xe2(..)(.)(..)\x00\x00\x00\x00\x00\x00.+\Z', msg, re.DOTALL)
-                if(msgMatch and foundMsgMatch == False):
-                    # Handle linkready message from slave on network that
-                    # presumably isn't us.
-                    foundMsgMatch = True
-                    senderID = msgMatch.group(1)
-                    sign = msgMatch.group(2)
-                    maxAmps = ((msgMatch.group(3)[0] << 8) + msgMatch.group(3)[1]) / 100
-                    if(debugLevel >= 1):
-                        print(time_now() + ": %.2f amp slave TWC %02X%02X is ready to link.  Sign: %s" % \
-                            (maxAmps, senderID[0], senderID[1],
-                            hex_str(sign)))
-                    if(senderID == fakeTWCID):
-                        print(time_now() + ": ERROR: Received slave heartbeat message from " \
-                                "slave %02X%02X that has the same TWCID as our fake slave." % \
-                                (senderID[0], senderID[1]))
-                        continue
-
-                    new_slave(senderID, maxAmps)
-                else:
-                    msgMatch = re.search(rb'\A\xfd\xe0(..)(..)(.......+?).\Z', msg, re.DOTALL)
-                if(msgMatch and foundMsgMatch == False):
-                    # Handle heartbeat message from slave on network that
-                    # presumably isn't us.
-                    foundMsgMatch = True
-                    senderID = msgMatch.group(1)
-                    receiverID = msgMatch.group(2)
-                    heartbeatData = msgMatch.group(3)
-
-                    if(senderID == fakeTWCID):
-                        print(time_now() + ": ERROR: Received slave heartbeat message from " \
-                                "slave %02X%02X that has the same TWCID as our fake slave." % \
-                                (senderID[0], senderID[1]))
-                        continue
-
-                    try:
-                        slaveTWC = slaveTWCs[senderID]
-                    except KeyError:
-                        # Slave is unlikely to send another linkready since it's
-                        # already linked with a real Master TWC, so just assume
-                        # it's 80A.
-                        slaveTWC = new_slave(senderID, 80)
-
-                    slaveTWC.print_status(heartbeatData)
-                else:
-                    msgMatch = re.search(rb'\A\xfb\xeb(..)(..)(\x00\x00\x00\x00\x00\x00\x00\x00\x00+?).\Z', msg, re.DOTALL)
-                if(msgMatch and foundMsgMatch == False):
-                    # Handle voltage request message.  This is only supported in
-                    # Protocol 2 so we always reply with a 16-byte message.
-                    foundMsgMatch = True
-                    senderID = msgMatch.group(1)
-                    receiverID = msgMatch.group(2)
-
-                    if(senderID == fakeTWCID):
-                        print(time_now() + ": ERROR: Received voltage request message from " \
-                                "TWC %02X%02X that has the same TWCID as our fake slave." % \
-                                (senderID[0], senderID[1]))
-                        continue
-
-                    if(debugLevel >= 8):
-                        print(time_now() + ": VRQ from %02X%02X to %02X%02X" % \
-                            (senderID[0], senderID[1], receiverID[0], receiverID[1]))
-
-                    if(receiverID == fakeTWCID):
-                        kWhCounter = int(kWhDelivered)
-                        kWhPacked = bytearray([((kWhCounter >> 24) & 0xFF),
-                                      ((kWhCounter >> 16) & 0xFF),
-                                      ((kWhCounter >> 8) & 0xFF),
-                                      (kWhCounter & 0xFF)])
-                        print(time_now() + ": VRS %02X%02X: %dkWh (%s) %dV %dV %dV" % \
-                            (fakeTWCID[0], fakeTWCID[1],
-                            kWhCounter, hex_str(kWhPacked), 240, 0, 0))
-                        send_msg(bytearray(b'\xFD\xEB') + fakeTWCID
-                                 + kWhPacked
-                                 + bytearray(b'\x00\xF0\x00\x00\x00\x00\x00'))
-                else:
-                    msgMatch = re.search(rb'\A\xfd\xeb(..)(.........+?).\Z', msg, re.DOTALL)
-                if(msgMatch and foundMsgMatch == False):
-                    # Handle voltage response message.
-                    # Example US value:
-                    #   FD EB 7777 00000014 00F6 0000 0000 00
-                    # EU value (3 phase power):
-                    #   FD EB 7777 00000038 00E6 00F1 00E8 00
-                    foundMsgMatch = True
-                    senderID = msgMatch.group(1)
-                    data = msgMatch.group(2)
-                    kWhCounter = (data[0] << 24) + (data[1] << 16) + (data[2] << 8) + data[3]
-                    voltsPhaseA = (data[4] << 8) + data[5]
-                    voltsPhaseB = (data[6] << 8) + data[7]
-                    voltsPhaseC = (data[8] << 8) + data[9]
-
-                    if(senderID == fakeTWCID):
-                        print(time_now() + ": ERROR: Received voltage response message from " \
-                                "TWC %02X%02X that has the same TWCID as our fake slave." % \
-                                (senderID[0], senderID[1]))
-                        continue
-
-                    if(debugLevel >= 1):
-                        print(time_now() + ": VRS %02X%02X: %dkWh %dV %dV %dV" % \
+                        print(time_now() + ": WARNING: Slave TWC %02X%02X status data: " \
+                              "%s sent to unknown TWC %02X%02X." % \
                             (senderID[0], senderID[1],
-                            kWhCounter, voltsPhaseA, voltsPhaseB, voltsPhaseC))
+                            hex_str(heartbeatData), receiverID[0], receiverID[1]))
+            else:
+                msgMatch = re.search(rb'\A\xfd\xeb(..)(..)(.+?).\Z', msg, re.DOTALL)
+            if(msgMatch and foundMsgMatch == False):
+                # Handle kWh total and voltage message from slave.
+                #
+                # This message can only be generated by TWCs running newer
+                # firmware.  I believe it's only sent as a response to a
+                # message from Master in this format:
+                #   FB EB <Master TWCID> <Slave TWCID> 00 00 00 00 00 00 00 00 00
+                # Since we never send such a message, I don't expect a slave
+                # to ever send this message to us, but we handle it just in
+                # case.
+                # According to FuzzyLogic, this message has the following
+                # format on an EU (3-phase) TWC:
+                #   FD EB <Slave TWCID> 00000038 00E6 00F1 00E8 00
+                #   00000038 (56) is the total kWh delivered to cars
+                #     by this TWC since its construction.
+                #   00E6 (230) is voltage on phase A
+                #   00F1 (241) is voltage on phase B
+                #   00E8 (232) is voltage on phase C
+                #
+                # I'm guessing in world regions with two-phase power that
+                # this message would be four bytes shorter, but the pattern
+                # above will match a message of any length that starts with
+                # FD EB.
+                foundMsgMatch = True
+                senderID = msgMatch.group(1)
+                receiverID = msgMatch.group(2)
+                data = msgMatch.group(3)
 
-                if(foundMsgMatch == False):
-                    print(time_now() + ": ***UNKNOWN MESSAGE from master: " + hex_str(msg))
+                if(debugLevel >= 1):
+                    print(time_now() + ": Slave TWC %02X%02X unexpectedly reported kWh and voltage data: %s." % \
+                        (senderID[0], senderID[1],
+                        hex_str(data)))
+            else:
+                msgMatch = re.search(rb'\A\xfc(\xe1|\xe2)(..)(.)\x00\x00\x00\x00\x00\x00\x00\x00.+\Z', msg, re.DOTALL)
+            if(msgMatch and foundMsgMatch == False):
+                foundMsgMatch = True
+                print(time_now() + " ERROR: TWC is set to Master mode so it can't be controlled by TWCManager.  " \
+                       "Search installation instruction PDF for 'rotary switch' and set " \
+                       "switch so its arrow points to F on the dial.")
+            if(foundMsgMatch == False):
+                print(time_now() + ": *** UNKNOWN MESSAGE FROM SLAVE:" + hex_str(msg)
+                      + "\nPlease private message user CDragon at http://teslamotorsclub.com " \
+                      "with a copy of this error.")
 
     except KeyboardInterrupt:
         print("Exiting after background tasks complete...")
