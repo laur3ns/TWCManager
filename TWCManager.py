@@ -361,12 +361,18 @@ def background_tasks_thread():
             print(time_now() + ': background_tasks_thread - {} '.format(task['cmd']))
 
 
-        if(task['cmd'] == 'checkGreenEnergy'):
-            check_green_energy()
+        # Laur3ns: an error must not stop this thread. Without the thread the
+        # budget is never updated and the fail safe never starts.
+        try:
+            if(task['cmd'] == 'checkGreenEnergy'):
+                check_green_energy()
+        except Exception:
+            log_throttled('background-error', time_now() + ": ERROR in background task "
+                          + str(task['cmd']) + ":\n" + traceback.format_exc())
 
         # Delete task['cmd'] from backgroundTasksCmds such that
         # queue_background_task() can queue another task['cmd'] in the future.
-        del backgroundTasksCmds[task['cmd']]
+        backgroundTasksCmds.pop(task['cmd'], None)
 
         # task_done() must be called to let the queue know the task is finished.
         # backgroundTasksQueue.join() can then be used to block until all tasks
@@ -493,6 +499,28 @@ meterReadTime = 0
 lastPrintedBudget = -100
 meterFailSafeSince = 0
 failSafeAlertSeconds = cfg['failSafeAlertSeconds']
+
+# Laur3ns: second guard for the fail safe. If the background thread did not
+# check the meter for meterWatchdogSeconds, limit the TWCs to failSafeAmps.
+meterWatchdogSeconds = 10
+meterWatchdogAlertTime = 0
+
+def meter_watchdog(now):
+    global maxAmpsToDivideAmongSlaves, meterWatchdogAlertTime
+    if(meterReadTime == 0 or now - meterReadTime <= meterWatchdogSeconds):
+        return False
+    with backgroundTasksLock:
+        if(maxAmpsToDivideAmongSlaves > failSafeAmps):
+            maxAmpsToDivideAmongSlaves = failSafeAmps
+    log_throttled('meter-watchdog', time_now() + ": FAIL SAFE: no meter check for {:.0f}s, "
+                  "limit TWCs to {}A".format(now - meterReadTime, failSafeAmps))
+    if(now - meterWatchdogAlertTime > 3600):
+        meterWatchdogAlertTime = now
+        send_alert('meter-watchdog', 'Meter check stopped',
+                   'The meter was not checked for {:.0f} s. The chargers are limited to {}A.'
+                   .format(now - meterReadTime, failSafeAmps))
+    return True
+
 
 def check_green_energy():
     # Laur3ns: this no longer checks green energy. It limits TWC charging so the
@@ -711,6 +739,7 @@ class TWCSlave:
         if(now - timeLastGreenEnergyCheck > 1):
             timeLastGreenEnergyCheck = now
             queue_background_task({'cmd':'checkGreenEnergy'})
+        meter_watchdog(now)
 
         # Use backgroundTasksLock to prevent the background thread from changing
         # the value of maxAmpsToDivideAmongSlaves after we've checked the value
