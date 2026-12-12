@@ -47,7 +47,7 @@ confirm() {
 
 deploy() {
     # Check the Python code before it replaces the running version.
-    python3 -W ignore -m py_compile "$GIT_DIR/TWCManager.py" || { log "TWCManager.py has errors, deploy stopped."; return 1; }
+    python3 -W ignore -m py_compile "$GIT_DIR/TWCManager.py" "$GIT_DIR/config.py" || { log "TWCManager.py has errors, deploy stopped."; return 1; }
 
     # App files
     rsync -Ca --delete \

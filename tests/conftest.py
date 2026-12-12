@@ -5,6 +5,7 @@ it cannot be imported. Instead, the needed functions and settings are taken
 from its source with the ast module and run in a separate namespace.
 """
 import ast
+import sys
 import json
 import math
 import os
@@ -14,7 +15,10 @@ from pathlib import Path
 
 import pytest
 
-SOURCE = Path(__file__).resolve().parent.parent / 'TWCManager.py'
+ROOT = Path(__file__).resolve().parent.parent
+SOURCE = ROOT / 'TWCManager.py'
+sys.path.insert(0, str(ROOT))
+import config  # noqa: E402
 
 FUNCTIONS = {
     'log_throttled', 'read_dsmr_current_max', 'calc_max_amps_to_divide',
@@ -45,6 +49,7 @@ def load(dsmr_path):
         'backgroundTasksLock': threading.Lock(),
         'maxAmpsToDivideAmongSlaves': 0, 'slaveTWCRoundRobin': [],
         'twcAmps': 0.0, 'dsmrState': str(dsmr_path),
+        'cfg': dict(config.DEFAULTS),
     }
     ns['total_amps_actual_all_twcs'] = lambda: ns['twcAmps']
     ns['alerts'] = []
