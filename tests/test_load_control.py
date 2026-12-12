@@ -194,3 +194,21 @@ def test_lead_is_first_when_none_charging(twc):
     a, b = FakeTWC(0), FakeTWC(0)
     twc['slaveTWCRoundRobin'][:] = [a, b]
     assert twc['lead_slave_twc']() is a
+
+
+# --- Alerts -------------------------------------------------------------------
+
+def test_fail_safe_alert_only_after_5_minutes(twc):
+    twc['check_green_energy']()
+    assert twc['alerts'] == []
+    twc['meterFailSafeSince'] -= 301
+    twc['check_green_energy']()
+    assert [a[0] for a in twc['alerts']] == ['failsafe']
+
+
+def test_fail_safe_timer_resets_on_good_data(twc, meter):
+    twc['check_green_energy']()
+    assert twc['meterFailSafeSince'] > 0
+    meter(5)
+    twc['check_green_energy']()
+    assert twc['meterFailSafeSince'] == 0

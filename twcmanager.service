@@ -23,6 +23,8 @@ RestartSec=5
 KillSignal=SIGINT
 TimeoutStopSec=15
 SyslogIdentifier=twcmanager
+# Email (twc-alert.py) if TWCManager stopped by itself, not by systemctl stop.
+ExecStopPost=/bin/sh -c 'if [ "$$SERVICE_RESULT" != "success" ]; then python3 /home/pi/scripts/twc/twc-alert.py service "TWCManager stopped unexpectedly" "Result: $$SERVICE_RESULT ($$EXIT_CODE $$EXIT_STATUS). systemd starts it again in 5 s. Log: twcmanagerctl log"; fi'
 
 [Install]
 WantedBy=multi-user.target

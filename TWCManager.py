@@ -330,6 +330,18 @@ def log_throttled(key, msg, interval=60):
         logThrottleTimes[key] = now
         print(msg)
 
+# Laur3ns: send an alert email with twc-alert.py (Resend API). The script
+# limits each alert type to one email per hour and never blocks: it runs as
+# a separate process.
+alertScript = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'twc-alert.py')
+
+def send_alert(alertType, subject, body=''):
+    try:
+        subprocess.Popen(['python3', alertScript, alertType, subject, body],
+                         stdin=subprocess.DEVNULL)
+    except Exception as e:
+        print('send_alert failed: ' + str(e))
+
 def time_now():
     global displayMilliseconds
     return(datetime.now().strftime("%H:%M:%S" + (
@@ -1441,6 +1453,8 @@ meterFailSafe = False
 meterCurrentMax = None
 meterReadTime = 0
 lastPrintedBudget = -100
+meterFailSafeSince = 0
+failSafeAlertSeconds = 300
 
 def check_green_energy():
     # Laur3ns: this no longer checks green energy. It limits TWC charging so the
@@ -1449,10 +1463,20 @@ def check_green_energy():
     # to failSafeAmps.
     global debugLevel, maxAmpsToDivideAmongSlaves, backgroundTasksLock, \
            timeIncreaseFirstSeen, meterFailSafe, meterCurrentMax, meterReadTime, \
-           lastPrintedBudget
+           lastPrintedBudget, meterFailSafeSince
 
     current_max = read_dsmr_current_max()
     meterFailSafe = (current_max is None)
+    # Laur3ns: email if the fail safe is active for more than 5 minutes.
+    if(meterFailSafe):
+        if(meterFailSafeSince == 0):
+            meterFailSafeSince = time.time()
+        elif(time.time() - meterFailSafeSince > failSafeAlertSeconds):
+            send_alert('failsafe', 'FAIL SAFE active for more than {} minutes'.format(failSafeAlertSeconds // 60),
+                       'The DSMR meter data ({}) is missing, invalid or stale. '
+                       'The chargers are limited to {}A.'.format(dsmrState, failSafeAmps))
+    else:
+        meterFailSafeSince = 0
     meterCurrentMax = current_max
     meterReadTime = time.time()
     current_amps_actual_all_twcs = total_amps_actual_all_twcs()
@@ -2788,6 +2812,11 @@ while True:
                                 "%02X%02X for over 26 seconds.  " \
                                 "Stop sending them heartbeat messages." % \
                                 (slaveTWC.TWCID[0], slaveTWC.TWCID[1]))
+                            silentID = "%02X%02X" % (slaveTWC.TWCID[0], slaveTWC.TWCID[1])
+                            send_alert('charger-' + silentID,
+                                       'Charger %s does not reply' % silentID,
+                                       'No message from TWC %s for more than 26 seconds. '
+                                       'TWCManager stopped sending it heartbeats until it links again.' % silentID)
                             delete_slave(slaveTWC.TWCID)
                         else:
                             slaveTWC.send_master_heartbeat()

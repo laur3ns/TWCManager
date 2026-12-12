@@ -26,6 +26,7 @@ SETTINGS = {
     'idleOfferSteps', 'idleIncreaseDelaySeconds', 'increaseDelaySeconds',
     'timeIncreaseFirstSeen', 'meterFailSafe', 'meterCurrentMax',
     'meterReadTime', 'lastPrintedBudget', 'logThrottleTimes',
+    'meterFailSafeSince', 'failSafeAlertSeconds',
 }
 
 
@@ -46,6 +47,8 @@ def load(dsmr_path):
         'twcAmps': 0.0, 'dsmrState': str(dsmr_path),
     }
     ns['total_amps_actual_all_twcs'] = lambda: ns['twcAmps']
+    ns['alerts'] = []
+    ns['send_alert'] = lambda *a: ns['alerts'].append(a)
     exec(compile(ast.Module(nodes, []), str(SOURCE), 'exec'), ns)
     missing = (FUNCTIONS | SETTINGS) - set(ns)
     assert not missing, 'Not found in TWCManager.py: %s' % missing
