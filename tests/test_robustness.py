@@ -192,7 +192,7 @@ def test_alert_process_once_per_hour(monkeypatch):
         'subprocess': sub, 'alertScript': 'twc-alert.py',
         'alertMinInterval': 3600, 'alertLastSent': {}})
     clock = [1000.0]
-    monkeypatch.setattr(time, 'time', lambda: clock[0])
+    monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
     for i in range(100):           # 100 calls in 100 s
         clock[0] = 1000.0 + i
         ns['send_alert']('failsafe', 'subject')
@@ -202,3 +202,48 @@ def test_alert_process_once_per_hour(monkeypatch):
     clock[0] = 1000.0 + 3601
     ns['send_alert']('failsafe', 'subject')
     assert len(sub.started) == 3
+
+
+# --- Item 7: monotonic timers --------------------------------------------------
+
+def test_timers_use_monotonic_clock():
+    """Only the meter file age and the web page time use the wall clock."""
+    src = SOURCE.read_text()
+    code = [ln for ln in src.splitlines() if not ln.lstrip().startswith('#')]
+    wall = [ln.strip() for ln in code if 'time.time()' in ln]
+    assert wall == [
+        'age = time.time() - os.path.getmtime(path)',
+        "'time': round(time.time()),",
+    ]
+
+
+def test_log_throttled_first_message_at_boot(twc, capsys):
+    """time.monotonic() is near 0 shortly after boot: the first message
+    must still be printed."""
+    twc['logThrottleTimes'].clear()
+    real = time.monotonic
+    try:
+        time.monotonic = lambda: 5.0
+        twc['log_throttled']('k', 'first')
+        twc['log_throttled']('k', 'second')
+    finally:
+        time.monotonic = real
+    assert capsys.readouterr().out == 'first\n'
+
+
+def test_meter_file_in_future_is_stale(twc, meter):
+    meter(5, age=-60)   # file time 60 s in the future (clock jumped back)
+    assert twc['read_dsmr_current_max']() is None
+
+
+def test_meter_file_small_future_ok(twc, meter):
+    meter(5, age=-1)
+    assert twc['read_dsmr_current_max']() == 5
+
+
+# --- Item 8: git network timeout in the update script ------------------------
+
+def test_update_script_git_timeout():
+    script = (SOURCE.parent / 'update-twc.sh').read_text()
+    assert 'timeout "$GIT_TIMEOUT" git ls-remote' in script
+    assert 'timeout "$GIT_TIMEOUT" git fetch' in script

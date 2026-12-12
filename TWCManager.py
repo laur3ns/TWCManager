@@ -56,6 +56,10 @@ import traceback
 import sysv_ipc
 import sys
 import errno
+# Laur3ns: all timers use time.monotonic(), which never jumps. The Pi has
+# no real-time clock, so the wall clock (time.time()) can jump at boot when
+# NTP corrects it. The wall clock is only used for the meter file age and
+# the time shown on the web page.
 import socket
 import json
 import os
@@ -125,8 +129,9 @@ masterSign = bytearray(b'\x88')
 logThrottleTimes = {}
 
 def log_throttled(key, msg, interval=60):
-    now = time.time()
-    if(now - logThrottleTimes.get(key, 0) >= interval):
+    now = time.monotonic()
+    # 'key not in' and not a default of 0: time.monotonic() starts near 0 at boot.
+    if(key not in logThrottleTimes or now - logThrottleTimes[key] >= interval):
         logThrottleTimes[key] = now
         print(msg)
 
@@ -141,7 +146,7 @@ alertLastSent = {}
 def send_alert(alertType, subject, body=''):
     # Laur3ns: at most one process for each alert type for each hour. Some
     # callers (fail safe) call this about once per second.
-    now = time.time()
+    now = time.monotonic()
     if(now - alertLastSent.get(alertType, -alertMinInterval) < alertMinInterval):
         return False
     alertLastSent[alertType] = now
@@ -230,7 +235,7 @@ def send_msg(msg):
 
     ser.write(msg)
 
-    timeLastTx = time.time()
+    timeLastTx = time.monotonic()
 
 def unescape_msg(msg:bytearray, msgLen):
     # Given a message received on the RS485 network, remove leading and trailing
@@ -474,7 +479,9 @@ def read_dsmr_current_max():
         log_throttled('meter', time_now() + ": ERROR: Cannot read {}: {}".format(path, lastError))
         return None
 
-    if(age > dsmrMaxAgeSeconds):
+    # Laur3ns: a file time more than 2 s in the future (wall clock jumped
+    # back) is also stale.
+    if(age > dsmrMaxAgeSeconds or age < -2):
         log_throttled('meter', time_now() + ": ERROR: {} is stale ({:.0f}s old, limit {}s)".format(
               path, age, dsmrMaxAgeSeconds))
         return None
@@ -592,15 +599,15 @@ def check_green_energy():
     # Laur3ns: email if the fail safe is active for more than 5 minutes.
     if(meterFailSafe):
         if(meterFailSafeSince == 0):
-            meterFailSafeSince = time.time()
-        elif(time.time() - meterFailSafeSince > failSafeAlertSeconds):
+            meterFailSafeSince = time.monotonic()
+        elif(time.monotonic() - meterFailSafeSince > failSafeAlertSeconds):
             send_alert('failsafe', 'FAIL SAFE active for more than {} minutes'.format(failSafeAlertSeconds // 60),
                        'The DSMR meter data ({}) is missing, invalid or stale. '
                        'The chargers are limited to {}A.'.format(dsmrState, failSafeAmps))
     else:
         meterFailSafeSince = 0
     meterCurrentMax = current_max
-    meterReadTime = time.time()
+    meterReadTime = time.monotonic()
     current_amps_actual_all_twcs = total_amps_actual_all_twcs()
     newMaxAmpsToDivideAmongSlaves = calc_max_amps_to_divide(current_max, current_amps_actual_all_twcs)
 
@@ -624,7 +631,7 @@ def check_green_energy():
             # More than 1A extra is available. Wait increaseDelaySeconds before
             # we increase, so short dips in house load do not cause oscillation.
             # Decreases and small increases are applied at once.
-            now = time.time()
+            now = time.monotonic()
             if(timeIncreaseFirstSeen == 0):
                 timeIncreaseFirstSeen = now
             if(now - timeIncreaseFirstSeen < increaseDelaySeconds):
@@ -660,7 +667,7 @@ class TWCSlave:
     protocolVersion = 1
     minAmpsTWCSupports = 6 # Laur3ns: not sure if 5 would work, keep 6
     masterHeartbeatData = bytearray(b'\x00\x00\x00\x00\x00\x00\x00\x00\x00')
-    timeLastRx = time.time()
+    timeLastRx = time.monotonic()
 
     # reported* vars below are reported to us in heartbeat messages from a Slave
     # TWC.
@@ -681,10 +688,10 @@ class TWCSlave:
     # is used for things like preventing start and stop charge on a car more
     # than once per minute.
     reportedAmpsActualSignificantChangeMonitor = -1
-    timeReportedAmpsActualChangedSignificantly = time.time()
+    timeReportedAmpsActualChangedSignificantly = time.monotonic()
 
     lastAmpsOffered = -1
-    timeLastAmpsOfferedChanged = time.time()
+    timeLastAmpsOfferedChanged = time.monotonic()
     lastHeartbeatDebugOutput = ''
     timeLastHeartbeatDebugOutput = 0
     wiringMaxAmps = wiringMaxAmpsPerTWC
@@ -735,12 +742,12 @@ class TWCSlave:
             if(
                 debugOutputCompare != self.lastHeartbeatDebugOutput
                 or abs(ampsUsed - lastAmpsUsed) >= 1.0
-                or time.time() - self.timeLastHeartbeatDebugOutput > 600
+                or time.monotonic() - self.timeLastHeartbeatDebugOutput > 600
                 or debugLevel >= 11
             ):
                 print(time_now() + debugOutput)
                 self.lastHeartbeatDebugOutput = debugOutput
-                self.timeLastHeartbeatDebugOutput = time.time()
+                self.timeLastHeartbeatDebugOutput = time.monotonic()
         except IndexError:
             # This happens if we try to access, say, heartbeatData[8] when
             # len(heartbeatData) < 9. This was happening due to a bug I fixed
@@ -767,7 +774,7 @@ class TWCSlave:
                timeLastGreenEnergyCheck, slaveTWCRoundRobin, \
                spikeAmpsToCancel6ALimit, minAmpsPerTWC
 
-        now = time.time()
+        now = time.monotonic()
         self.timeLastRx = now
 
         self.reportedAmpsMax = ((heartbeatData[1] << 8) + heartbeatData[2]) / 100
@@ -1214,7 +1221,7 @@ class TWCSlave:
                         desiredAmpsOffered, self.wiringMaxAmps))
 
             if(self.lastAmpsOffered != oldLastAmpsOffered):
-                self.timeLastAmpsOfferedChanged = time.time()
+                self.timeLastAmpsOfferedChanged = time.monotonic()
         return self.lastAmpsOffered
 
 #
@@ -1316,7 +1323,7 @@ while True:
         # less power used and less waste heat.
         time.sleep(0.025)
 
-        now = time.time()
+        now = time.monotonic()
 
         # Laur3ns: tell systemd the loop runs (WatchdogSec in the service).
         if(abs(now - timeLastWatchdogNotify) >= 1):
@@ -1343,11 +1350,11 @@ while True:
             # as long as no slave was connected, but since real slaves send
             # linkready once every 10 seconds till they're connected to a
             # master, we'll just wait for that.
-            if(time.time() - timeLastTx >= 1.0):
+            if(time.monotonic() - timeLastTx >= 1.0):
                 # It's been about a second since our last heartbeat.
                 if(len(slaveTWCRoundRobin) > 0):
                     slaveTWC = slaveTWCRoundRobin[idxSlaveToSendNextHeartbeat]
-                    if(time.time() - slaveTWC.timeLastRx > 26):
+                    if(time.monotonic() - slaveTWC.timeLastRx > 26):
                         # A real master stops sending heartbeats to a slave
                         # that hasn't responded for ~26 seconds. It may
                         # still send the slave a heartbeat every once in
@@ -1402,7 +1409,7 @@ while True:
                 if(webMsg == b'getStatusJson'):
                     # Laur3ns: status for the web interface, as JSON.
                     webResponseMsg = json.dumps({
-                        'time': round(now),
+                        'time': round(time.time()),
                         'maxAmpsToDivide': round(maxAmpsToDivideAmongSlaves, 2),
                         'mainFuseAmps': mainFuseAmps,
                         'wiringMaxAmpsAllTWCs': wiringMaxAmpsAllTWCs,
@@ -1502,9 +1509,9 @@ while True:
         ########################################################################
         # See if there's an incoming message on the RS485 interface.
 
-        timeMsgRxStart = time.time()
+        timeMsgRxStart = time.monotonic()
         while True:
-            now = time.time()
+            now = time.monotonic()
             dataLen = ser.inWaiting()
             if(dataLen == 0):
                 if(msgLen == 0):
@@ -1714,7 +1721,7 @@ while True:
                 # heartbeat or not.
                 slaveTWC.lastHeartbeatDebugOutput = ''
 
-                slaveTWC.timeLastRx = time.time()
+                slaveTWC.timeLastRx = time.monotonic()
                 slaveTWC.send_master_heartbeat()
             else:
                 msgMatch = re.search(rb'\A\xfd\xe0(..)(..)(.......+?).\Z', msg, re.DOTALL)
@@ -1798,7 +1805,7 @@ while True:
                   "Exit; systemd starts TWCManager again and opens the port.")
             sys.exit(1)
         log_throttled('loop-error', time_now() + ": ERROR in main loop:\n" + traceback.format_exc())
-        if(main_loop_error(time.time())):
+        if(main_loop_error(time.monotonic())):
             print(time_now() + ": ERROR: main loop errors for more than {}s. "
                   "Exit; systemd starts TWCManager again.".format(loopErrorExitSeconds))
             sys.exit(1)
