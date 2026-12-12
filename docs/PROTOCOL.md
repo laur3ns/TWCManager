@@ -518,6 +518,12 @@ and in the web interface, use the same arbitrary number. While that could
 conflict with another process, it's very unlikely to.
 ```
 
+The queue can disappear while TWCManager runs: systemd-logind removes all
+SysV IPC objects of user `pi` when the last login session of `pi` ends
+(`RemoveIPC=yes`). TWCManager then opens a new queue with the same key
+(`web_ipc_receive`), and `twc-logind.conf` sets `RemoveIPC=no`. An error in
+the web interface handling is logged and never stops the RS-485 loop.
+
 ## Inspecting IPC queues
 
 Useful commands on the Pi.
