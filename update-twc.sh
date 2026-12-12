@@ -79,6 +79,11 @@ deploy() {
             changed=1
         fi
     done
+    # logind: keep the IPC queues of user pi after logout (see twc-logind.conf).
+    if ! cmp -s "$APP_DIR/twc-logind.conf" /etc/systemd/logind.conf.d/twc.conf; then
+        sudo install -D -m 644 "$APP_DIR/twc-logind.conf" /etc/systemd/logind.conf.d/twc.conf || return 1
+        log "Installed /etc/systemd/logind.conf.d/twc.conf (RemoveIPC=no). Active after reboot."
+    fi
     if [ $changed -eq 1 ]; then
         sudo systemctl daemon-reload
         sudo systemctl enable twcmanager

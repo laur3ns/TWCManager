@@ -282,6 +282,31 @@ def lead_slave_twc():
         return slaveTWCRoundRobin[0]
     return None
 
+# Laur3ns: web interface IPC queue. systemd-logind removes the SysV IPC
+# objects of user pi when the last login session of pi ends (RemoveIPC=yes,
+# for example when an SSH session closes). The queue can then disappear
+# while TWCManager runs, so open a new queue when that happens.
+def open_web_ipc_queue():
+    key = sysv_ipc.ftok(webIPCdir, ord('T'), True)
+    # Read/write access for all users (the web server runs as www-data).
+    return sysv_ipc.MessageQueue(key, sysv_ipc.IPC_CREAT, 0o666)
+
+
+def web_ipc_receive():
+    """Return (message, type) of the next web message, or None if no
+    message waits. If the queue was removed, open a new one and return None."""
+    global webIPCqueue
+    try:
+        return webIPCqueue.receive(False, 2)
+    except sysv_ipc.BusyError:
+        return None
+    except sysv_ipc.ExistentialError:
+        log_throttled('webipc-removed', time_now() + ": Web interface IPC queue "
+                      "was removed. Opening a new queue.")
+        webIPCqueue = open_web_ipc_queue()
+        return None
+
+
 def delete_slave(deleteSlaveID):
     global slaveTWCs, slaveTWCRoundRobin
 
@@ -1169,12 +1194,8 @@ backgroundTasksThread.start()
 
 # IPC message queue for the web interface. See docs/PROTOCOL.md,
 # "Web interface IPC queue".
-webIPCkey = sysv_ipc.ftok(re.sub('/[^/]+$', '/', __file__), ord('T'), True)
-
-# Use the key to create a message queue with read/write access for all users.
-webIPCqueue = sysv_ipc.MessageQueue(webIPCkey, sysv_ipc.IPC_CREAT, 0o666)
-if(webIPCqueue == None):
-    print("ERROR: Can't create Interprocess Communication message queue to communicate with web interface.")
+webIPCdir = re.sub('/[^/]+$', '/', __file__)
+webIPCqueue = open_web_ipc_queue()
 
 
 print("TWC Manager starting as fake Master with id %02X%02X and sign %02X" \
@@ -1254,9 +1275,11 @@ while True:
         # type'.
         # If there is an actual error, webMsgResult will be -1.
         # On success, webMsgResult is the length of webMsgPacked.
+        # Laur3ns: an error here must never stop the RS-485 part below, so
+        # all errors are caught and logged, without the 5 s sleep.
         try:
-            webMsgRaw = webIPCqueue.receive(False, 2)
-            if(len(webMsgRaw[0]) > 0):
+            webMsgRaw = web_ipc_receive()
+            if(webMsgRaw is not None and len(webMsgRaw[0]) > 0):
                 webMsgType = webMsgRaw[1]
                 unpacked = struct.unpack('=LH', webMsgRaw[0][0:6])
                 webMsgTime = unpacked[0]
@@ -1361,10 +1384,14 @@ while True:
 
                     except sysv_ipc.BusyError:
                         print(time_now() + ": Error: IPC queue full when trying to send response to web interface.")
+                    except sysv_ipc.ExistentialError:
+                        # Queue removed after the receive: the next receive
+                        # opens a new one. The web page asks again.
+                        pass
 
-        except sysv_ipc.BusyError:
-            # No web message is waiting.
-            pass
+        except Exception:
+            log_throttled('webipc-error', time_now() + ": ERROR in web interface handling "
+                          "(RS-485 continues):\n" + traceback.format_exc())
 
         ########################################################################
         # See if there's an incoming message on the RS485 interface.
