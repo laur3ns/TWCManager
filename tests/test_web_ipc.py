@@ -125,3 +125,12 @@ def test_real_queue_removed_and_recreated(tmp_path):
             ns['webIPCqueue'].remove()
         except Exception:
             pass
+
+
+def test_lock_always_released():
+    """backgroundTasksLock must only be used with 'with', so an error never
+    leaves it locked (that would stop the main loop)."""
+    src = SOURCE.read_text()
+    assert 'backgroundTasksLock.acquire(' not in src
+    assert 'backgroundTasksLock.release(' not in src
+    assert src.count('with backgroundTasksLock:') >= 2

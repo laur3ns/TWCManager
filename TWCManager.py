@@ -553,9 +553,8 @@ def check_green_energy():
     # Use backgroundTasksLock to prevent changing maxAmpsToDivideAmongSlaves
     # if the main thread is in the middle of examining and later using
     # that value.
-    backgroundTasksLock.acquire()
-    maxAmpsToDivideAmongSlaves = newMaxAmpsToDivideAmongSlaves
-    backgroundTasksLock.release()
+    with backgroundTasksLock:
+        maxAmpsToDivideAmongSlaves = newMaxAmpsToDivideAmongSlaves
 
 #
 # End functions
@@ -716,34 +715,33 @@ class TWCSlave:
         # Use backgroundTasksLock to prevent the background thread from changing
         # the value of maxAmpsToDivideAmongSlaves after we've checked the value
         # is safe to use but before we've used it.
-        backgroundTasksLock.acquire()
+        # Laur3ns: 'with' releases the lock also after an error. A lock left
+        # locked stops the main loop at the next heartbeat.
+        with backgroundTasksLock:
+            if(maxAmpsToDivideAmongSlaves > wiringMaxAmpsAllTWCs):
+                # Never tell the slaves to draw more amps than the physical charger
+                # wiring can handle.
+                if(debugLevel >= 1):
+                    print(time_now() +
+                        " ERROR: maxAmpsToDivideAmongSlaves " + str(maxAmpsToDivideAmongSlaves) +
+                        " > wiringMaxAmpsAllTWCs " + str(wiringMaxAmpsAllTWCs) +
+                        ".\nSee notes above wiringMaxAmpsAllTWCs in the 'Configuration parameters' section.")
+                maxAmpsToDivideAmongSlaves = wiringMaxAmpsAllTWCs
 
-        if(maxAmpsToDivideAmongSlaves > wiringMaxAmpsAllTWCs):
-            # Never tell the slaves to draw more amps than the physical charger
-            # wiring can handle.
-            if(debugLevel >= 1):
-                print(time_now() +
-                    " ERROR: maxAmpsToDivideAmongSlaves " + str(maxAmpsToDivideAmongSlaves) +
-                    " > wiringMaxAmpsAllTWCs " + str(wiringMaxAmpsAllTWCs) +
-                    ".\nSee notes above wiringMaxAmpsAllTWCs in the 'Configuration parameters' section.")
-            maxAmpsToDivideAmongSlaves = wiringMaxAmpsAllTWCs
+            # Determine how many cars are charging and how many amps they're using
+            desiredAmpsOffered, numCarsCharging = calc_share(
+                maxAmpsToDivideAmongSlaves,
+                [t.reportedAmpsActual for t in slaveTWCRoundRobin if t.TWCID != self.TWCID])
 
-        # Determine how many cars are charging and how many amps they're using
-        desiredAmpsOffered, numCarsCharging = calc_share(
-            maxAmpsToDivideAmongSlaves,
-            [t.reportedAmpsActual for t in slaveTWCRoundRobin if t.TWCID != self.TWCID])
+            desiredAmpsOffered, self.timeIdleIncreaseSeen = calc_idle_offer(
+                desiredAmpsOffered, self.reportedAmpsActual, self.minAmpsTWCSupports,
+                self.lastAmpsOffered, self.timeIdleIncreaseSeen, now)
 
-        desiredAmpsOffered, self.timeIdleIncreaseSeen = calc_idle_offer(
-            desiredAmpsOffered, self.reportedAmpsActual, self.minAmpsTWCSupports,
-            self.lastAmpsOffered, self.timeIdleIncreaseSeen, now)
-
-        if(debugLevel >= 10):
-            print("desiredAmpsOffered reduced from " + str(maxAmpsToDivideAmongSlaves)
-                  + " to " + str(desiredAmpsOffered)
-                  + " with " + str(numCarsCharging)
-                  + " cars charging.")
-
-        backgroundTasksLock.release()
+            if(debugLevel >= 10):
+                print("desiredAmpsOffered reduced from " + str(maxAmpsToDivideAmongSlaves)
+                      + " to " + str(desiredAmpsOffered)
+                      + " with " + str(numCarsCharging)
+                      + " cars charging.")
 
         minAmpsToOffer = minAmpsPerTWC
         if(self.minAmpsTWCSupports > minAmpsToOffer):
