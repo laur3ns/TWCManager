@@ -449,6 +449,13 @@ def background_tasks_thread():
         # in the queue are done.
         backgroundTasksQueue.task_done()
 
+def uptime_status(now):
+    # Laur3ns: uptime in seconds and start time (wall clock, Unix time) for
+    # the web page. The start time is derived from the monotonic uptime, so
+    # it is correct also when NTP set the clock after the start.
+    uptime = max(0, now - startMonotonic)
+    return {'uptime': round(uptime), 'startTime': round(time.time() - uptime)}
+
 def dsmr_state_path():
     # Laur3ns: the meter reader may still write the old path (in
     # /home/pi/private). Use whichever of the two files is newer.
@@ -1241,6 +1248,10 @@ class TWCSlave:
 # Begin global vars
 #
 
+# Laur3ns: process start, for the uptime on the web page. Monotonic, so a
+# wall-clock jump at boot (NTP) does not change the uptime.
+startMonotonic = time.monotonic()
+
 data = ''
 dataLen = 0
 ignoredData = bytearray()
@@ -1416,6 +1427,7 @@ while True:
                     # Laur3ns: status for the web interface, as JSON.
                     webResponseMsg = json.dumps({
                         'time': round(time.time()),
+                        **uptime_status(now),
                         'maxAmpsToDivide': round(maxAmpsToDivideAmongSlaves, 2),
                         'mainFuseAmps': mainFuseAmps,
                         'wiringMaxAmpsAllTWCs': wiringMaxAmpsAllTWCs,
