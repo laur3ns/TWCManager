@@ -28,22 +28,40 @@
     function pad(n) { return (n < 10 ? '0' : '') + n; }
     function fmtTime(d) { return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); }
     function fmtDateTime(d) { return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + ' ' + fmtTime(d).slice(0, 5); }
-    function renderVersion(v) {
-        $('version').textContent = (v && v.commit)
-            ? 'Version ' + v.commit + ' (' + fmtDateTime(new Date(v.commitTime * 1000)) + '), deployed ' + fmtDateTime(new Date(v.deployTime * 1000))
-            : 'Version unknown';
-    }
-    // Uptime of TWCManager.py: 'Up 12m', 'Up 3h 14m', 'Up 2d 03h 14m (since YYYYMMDD HH:MM)'.
-    function fmtUptime(sec) {
+    // Footer: 'Up 2d 03h 14m · Updated 0m ago · Version abc1234, deployed 3h 10m ago'.
+    // Durations as 12m, 3h 14m or 2d 03h 14m. Absolute times show on hover.
+    function fmtDuration(sec) {
+        sec = Math.max(0, sec);
         var d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
         if (d > 0) { return d + 'd ' + pad(h) + 'h ' + pad(m) + 'm'; }
         if (h > 0) { return h + 'h ' + pad(m) + 'm'; }
         return m + 'm';
     }
-    function renderUptime(app) {
-        $('uptime').textContent = (app && typeof app.uptime === 'number')
-            ? 'Up ' + fmtUptime(app.uptime) + ' (since ' + fmtDateTime(new Date(app.startTime * 1000)) + ')'
-            : 'Up –';
+    var footer = { app: null, version: null, updated: null };
+    function setFooter(id, text, title) {
+        $(id).textContent = text;
+        $(id).title = title || '';
+    }
+    function renderFooter() {
+        var now = Date.now(), app = footer.app, v = footer.version;
+        if (app && typeof app.uptime === 'number') {
+            setFooter('uptime', 'Up ' + fmtDuration(app.uptime),
+                'TWCManager started ' + fmtDateTime(new Date(app.startTime * 1000)));
+        } else {
+            setFooter('uptime', 'Up –', 'No reply from TWCManager');
+        }
+        if (footer.updated) {
+            setFooter('updated', 'Updated ' + fmtDuration((now - footer.updated) / 1000) + ' ago',
+                'Last update ' + fmtTime(new Date(footer.updated)));
+        } else {
+            setFooter('updated', 'Not updated yet');
+        }
+        if (v && v.commit) {
+            setFooter('version', 'Version ' + v.commit + ', deployed ' + fmtDuration(now / 1000 - v.deployTime) + ' ago',
+                'Commit ' + fmtDateTime(new Date(v.commitTime * 1000)) + ', deployed ' + fmtDateTime(new Date(v.deployTime * 1000)));
+        } else {
+            setFooter('version', 'Version unknown');
+        }
     }
     function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
 
@@ -148,12 +166,12 @@
             .then(function (r) { return r.json(); })
             .then(function (d) {
                 render(d);
-                renderUptime(d.app);
-                renderVersion(d.version);
-                $('updated').textContent = 'Updated ' + fmtTime(new Date());
+                footer.app = d.app;
+                footer.version = d.version;
+                footer.updated = Date.now();
             })
-            .catch(function () { setStatus('bad', 'Web server not reachable'); })
-            .then(function () { setTimeout(load, REFRESH_MS); });
+            .catch(function () { footer.app = null; setStatus('bad', 'Web server not reachable'); })
+            .then(function () { renderFooter(); setTimeout(load, REFRESH_MS); });
     }
 
     // Allow a static preview with ?demo (no Pi needed).
