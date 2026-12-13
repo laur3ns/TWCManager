@@ -28,18 +28,19 @@
     function pad(n) { return (n < 10 ? '0' : '') + n; }
     function fmtTime(d) { return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); }
     function fmtDateTime(d) { return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + ' ' + fmtTime(d).slice(0, 5); }
-    // Footer: 'Up 2d 3h · Updated 5s ago · Version abc1234, deployed 1h 1m ago'.
-    // Durations: the two largest units of y, d, h, m, s (45s, 3m 12s, 2h 14m,
-    // 2d 3h, 1y 4d). A year is 365 days. Absolute times show on hover.
+    // Footer: 'Up 2d · Updated 5s ago · Version abc1234, deployed 1h ago'.
+    // Durations: one unit, rounded down (45s, 3m, 2h, 2d); from 1 year on,
+    // years and days (1y 4d). A year is 365 days. Absolute times show on hover.
     function fmtDuration(sec) {
-        var units = [['y', 31536000], ['d', 86400], ['h', 3600], ['m', 60], ['s', 1]];
-        var rest = Math.max(0, Math.floor(sec)), parts = [];
-        for (var i = 0; i < units.length && parts.length < 2; i++) {
-            var n = Math.floor(rest / units[i][1]);
-            rest -= n * units[i][1];
-            if (n > 0 || parts.length > 0) { parts.push(n + units[i][0]); }
+        sec = Math.max(0, Math.floor(sec));
+        if (sec >= 31536000) {
+            var y = Math.floor(sec / 31536000), d = Math.floor(sec % 31536000 / 86400);
+            return y + 'y' + (d > 0 ? ' ' + d + 'd' : '');
         }
-        return parts.length ? parts.join(' ') : '0s';
+        if (sec >= 86400) { return Math.floor(sec / 86400) + 'd'; }
+        if (sec >= 3600) { return Math.floor(sec / 3600) + 'h'; }
+        if (sec >= 60) { return Math.floor(sec / 60) + 'm'; }
+        return sec + 's';
     }
     var footer = { app: null, version: null, updated: null };
     function setFooter(id, text, title) {
