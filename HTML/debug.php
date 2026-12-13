@@ -62,7 +62,7 @@ function decodeResponse($response)
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>TWC Manager – Debug</title>
     <link rel="icon" type="image/png" href="favicon.png">
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="styles.css?v=<?= @filemtime(__DIR__ . '/styles.css') ?>">
 </head>
 <body class="debug">
 <header class="top">

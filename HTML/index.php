@@ -2,6 +2,8 @@
 // TWCManager web interface: grid load, charging budget and chargers.
 // Read-only. Data comes from api.php every 5 seconds.
 header('Cache-Control: no-cache, no-store, must-revalidate');
+// app.js and styles.css carry their file time as ?v=, so a browser loads
+// the new file after each deploy and does not use an old cached copy.
 ?><!DOCTYPE html>
 <html lang="en">
 <head>
@@ -9,7 +11,7 @@ header('Cache-Control: no-cache, no-store, must-revalidate');
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>TWC Manager</title>
     <link rel="icon" type="image/png" href="favicon.png">
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="styles.css?v=<?= @filemtime(__DIR__ . '/styles.css') ?>">
 </head>
 <body>
 <header class="top">
@@ -49,6 +51,6 @@ header('Cache-Control: no-cache, no-store, must-revalidate');
     <span id="updated"></span> · <span id="uptime"></span> · <span id="version"></span> · <a href="debug.php">Debug</a>
 </footer>
 
-<script src="app.js"></script>
+<script src="app.js?v=<?= @filemtime(__DIR__ . '/app.js') ?>"></script>
 </body>
 </html>
