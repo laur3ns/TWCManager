@@ -46,7 +46,7 @@ header('Cache-Control: no-cache, no-store, must-revalidate');
 </main>
 
 <footer>
-    <span id="updated"></span> · <span id="version"></span> · <a href="debug.php">Debug</a>
+    <span id="updated"></span> · <span id="uptime"></span> · <span id="version"></span> · <a href="debug.php">Debug</a>
 </footer>
 
 <script src="app.js"></script>

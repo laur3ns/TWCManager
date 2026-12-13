@@ -207,11 +207,13 @@ def test_alert_process_once_per_hour(monkeypatch):
 # --- Item 7: monotonic timers --------------------------------------------------
 
 def test_timers_use_monotonic_clock():
-    """Only the meter file age and the web page time use the wall clock."""
+    """Only the meter file age, the web page time and the start time shown
+    on the web page use the wall clock."""
     src = SOURCE.read_text()
     code = [ln for ln in src.splitlines() if not ln.lstrip().startswith('#')]
     wall = [ln.strip() for ln in code if 'time.time()' in ln]
     assert wall == [
+        "return {'uptime': round(uptime), 'startTime': round(time.time() - uptime)}",
         'age = time.time() - os.path.getmtime(path)',
         "'time': round(time.time()),",
     ]

@@ -33,6 +33,18 @@
             ? 'Version ' + v.commit + ' (' + fmtDateTime(new Date(v.commitTime * 1000)) + '), deployed ' + fmtDateTime(new Date(v.deployTime * 1000))
             : 'Version unknown';
     }
+    // Uptime of TWCManager.py: 'Up 12m', 'Up 3h 14m', 'Up 2d 03h 14m (since YYYYMMDD HH:MM)'.
+    function fmtUptime(sec) {
+        var d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+        if (d > 0) { return d + 'd ' + pad(h) + 'h ' + pad(m) + 'm'; }
+        if (h > 0) { return h + 'h ' + pad(m) + 'm'; }
+        return m + 'm';
+    }
+    function renderUptime(app) {
+        $('uptime').textContent = (app && typeof app.uptime === 'number')
+            ? 'Up ' + fmtUptime(app.uptime) + ' (since ' + fmtDateTime(new Date(app.startTime * 1000)) + ')'
+            : 'Up –';
+    }
     function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
 
     function setStatus(level, text) {
@@ -136,6 +148,7 @@
             .then(function (r) { return r.json(); })
             .then(function (d) {
                 render(d);
+                renderUptime(d.app);
                 renderVersion(d.version);
                 $('updated').textContent = 'Updated ' + fmtTime(new Date());
             })
